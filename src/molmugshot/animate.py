@@ -55,8 +55,8 @@ def animate_spiral(
     # to a sample index by proportional indexing, so samples are skipped when
     # there are more of them than frames (e.g. 1000 samples for a 10 s @ 30 fps
     # animation) and repeated when there are fewer.
-    n_spiral_frames = max(1, int(round(fps * duration_s)))
-    n_hold = int(round(fps * hold_best_s))
+    n_spiral_frames = max(1, round(fps * duration_s))
+    n_hold = round(fps * hold_best_s)
     n_frames = n_spiral_frames + n_hold
 
     mol_3d = embed_3d(Chem.MolFromSmiles(smiles), seed=seed, force_field=force_field)
@@ -74,9 +74,7 @@ def animate_spiral(
     ]
 
     frames = list(
-        view_axes(
-            axes, max_tilt_deg, n_spiral_samples, method=method, n_turns=n_turns
-        )
+        view_axes(axes, max_tilt_deg, n_spiral_samples, method=method, n_turns=n_turns)
     )
     # Reorder Fibonacci samples for a smooth visualization: greedy nearest
     # neighbor on r3 directions, starting from the untilted frame (index 0).
@@ -105,7 +103,7 @@ def animate_spiral(
     min_distances = np.array(
         [
             min_pairwise_distance(p, halo_mask=m, halo_radius=halo_radius)
-            for p, m in zip(projections, halo_masks)
+            for p, m in zip(projections, halo_masks, strict=True)
         ]
     )
 
@@ -134,10 +132,17 @@ def animate_spiral(
         ax_mol.plot(
             [best_proj[a, 0], best_proj[b, 0]],
             [best_proj[a, 1], best_proj[b, 1]],
-            "-", color=ghost_color, lw=2.5, zorder=1,
+            "-",
+            color=ghost_color,
+            lw=2.5,
+            zorder=1,
         )
     ax_mol.scatter(
-        best_proj[:, 0], best_proj[:, 1], s=40, color=ghost_color, zorder=2,
+        best_proj[:, 0],
+        best_proj[:, 1],
+        s=40,
+        color=ghost_color,
+        zorder=2,
     )
 
     bond_lines = [
@@ -171,31 +176,47 @@ def animate_spiral(
     # Default neutral border; turns green on the best frame.
     default_spine_color = "0.7"
     default_spine_lw = 0.8
-    best_spine_color = "#2ca02c"
-    best_spine_lw = 4.0
     for spine in ax_mol.spines.values():
         spine.set_edgecolor(default_spine_color)
         spine.set_linewidth(default_spine_lw)
 
     legend_handles = [
         Line2D(
-            [0], [0], marker="o", linestyle="none", markersize=8,
-            markerfacecolor=hetero_face, markeredgecolor=hetero_edge,
+            [0],
+            [0],
+            marker="o",
+            linestyle="none",
+            markersize=8,
+            markerfacecolor=hetero_face,
+            markeredgecolor=hetero_edge,
             label="hetero atom",
         ),
         Line2D(
-            [0], [0], marker="o", linestyle="none", markersize=8,
-            markerfacecolor=linear_face, markeredgecolor=linear_edge,
+            [0],
+            [0],
+            marker="o",
+            linestyle="none",
+            markersize=8,
+            markerfacecolor=linear_face,
+            markeredgecolor=linear_edge,
             label="linear carbon",
         ),
         Line2D(
-            [0], [0], color=ghost_color, lw=2.5,
+            [0],
+            [0],
+            color=ghost_color,
+            lw=2.5,
             label="best projection",
         ),
     ]
     ax_mol.legend(
-        handles=legend_handles, loc="upper right", fontsize=6,
-        framealpha=0.85, handlelength=1.2, borderpad=0.4, labelspacing=0.3,
+        handles=legend_handles,
+        loc="upper right",
+        fontsize=6,
+        framealpha=0.85,
+        handlelength=1.2,
+        borderpad=0.4,
+        labelspacing=0.3,
     )
 
     ax_plot.set_xlim(0, n_spiral_samples - 1)
@@ -223,7 +244,7 @@ def animate_spiral(
         mask = halo_masks[j]
         linear_now = linear_masks[j]
         atom_scatter.set_offsets(proj)
-        for line, (a, b) in zip(bond_lines, heavy_bonds):
+        for line, (a, b) in zip(bond_lines, heavy_bonds, strict=True):
             line.set_data([proj[a, 0], proj[b, 0]], [proj[a, 1], proj[b, 1]])
         for k, patch in enumerate(halo_patches):
             patch.center = (proj[k, 0], proj[k, 1])
@@ -234,7 +255,11 @@ def animate_spiral(
         line_plot.set_data(np.arange(j + 1), min_distances[: j + 1])
         marker.set_data([j], [min_distances[j]])
         return (
-            *bond_lines, atom_scatter, *halo_patches, line_plot, marker,
+            *bond_lines,
+            atom_scatter,
+            *halo_patches,
+            line_plot,
+            marker,
             *ax_mol.spines.values(),
         )
 
@@ -247,5 +272,3 @@ def animate_spiral(
     anim.save(output_path, writer=writer)
     plt.close(fig)
     return output_path
-
-

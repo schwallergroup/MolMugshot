@@ -21,7 +21,6 @@ import numpy as np
 from rdkit import Chem
 from rdkit.Chem import AllChem
 
-
 # --- 3D embedding ------------------------------------------------------------
 
 
@@ -51,9 +50,7 @@ def embed_3d(
     # (1) Multi-conformer ETKDGv3 pass.
     params = AllChem.ETKDGv3()
     params.randomSeed = seed
-    conf_ids = list(
-        AllChem.EmbedMultipleConfs(mol_h, numConfs=n_confs, params=params)
-    )
+    conf_ids = list(AllChem.EmbedMultipleConfs(mol_h, numConfs=n_confs, params=params))
 
     # (2) Single-conformer retries with relaxed parameters.
     if not conf_ids:
@@ -159,7 +156,11 @@ def heavy_atom_is_hetero(mol: Chem.Mol) -> np.ndarray:
     ``heavy_atom_coords``), True for non-carbon heavy atoms.
     """
     return np.array(
-        [a.GetAtomicNum() not in (1, 6) for a in mol.GetAtoms() if a.GetAtomicNum() != 1]
+        [
+            a.GetAtomicNum() not in (1, 6)
+            for a in mol.GetAtoms()
+            if a.GetAtomicNum() != 1
+        ]
     )
 
 
@@ -232,16 +233,14 @@ def _rodrigues(axis: np.ndarray, angle: float) -> np.ndarray:
     C = 1.0 - c
     return np.array(
         [
-            [c + x * x * C,     x * y * C - z * s, x * z * C + y * s],
-            [y * x * C + z * s, c + y * y * C,     y * z * C - x * s],
+            [c + x * x * C, x * y * C - z * s, x * z * C + y * s],
+            [y * x * C + z * s, c + y * y * C, y * z * C - x * s],
             [z * x * C - y * s, z * y * C + x * s, c + z * z * C],
         ]
     )
 
 
-def _tilted_frame(
-    principal: np.ndarray, theta: float, phi: float
-) -> np.ndarray:
+def _tilted_frame(principal: np.ndarray, theta: float, phi: float) -> np.ndarray:
     """Tilt ``principal`` so e3 rotates by ``theta`` around the e1-e2 direction
     at azimuth ``phi`` (measured from e1 toward e2)."""
     e1, e2, e3 = principal
@@ -337,10 +336,10 @@ def view_axes(
 
 @dataclass
 class ViewResult:
-    axes: np.ndarray             # (3, 3): rows r1, r2, r3
-    min_distance: float          # min pairwise heavy-atom distance in r1-r2
-    tilt_deg: float              # angle between r3 and e3, in degrees
-    inplane_angle_deg: float     # in-plane rotation applied around r3
+    axes: np.ndarray  # (3, 3): rows r1, r2, r3
+    min_distance: float  # min pairwise heavy-atom distance in r1-r2
+    tilt_deg: float  # angle between r3 and e3, in degrees
+    inplane_angle_deg: float  # in-plane rotation applied around r3
 
 
 def align_inplane_max_inertia(
@@ -358,7 +357,7 @@ def align_inplane_max_inertia(
     """
     proj = project(heavy_coords, frame)[:, :2]  # (N, 2) in (r1, r2)
     cov = proj.T @ proj
-    vals, vecs = np.linalg.eigh(cov)  # ascending
+    _vals, vecs = np.linalg.eigh(cov)  # ascending
     # Direction of largest in-plane variance -> new r1.
     v_max = vecs[:, -1]
     alpha = np.arctan2(v_max[1], v_max[0])  # rotate (r1,r2) so r1 aligns with v_max
@@ -488,9 +487,11 @@ def view_with_depth(
 
     all_xyz = np.array(
         [
-            [conf.GetAtomPosition(a.GetIdx()).x,
-             conf.GetAtomPosition(a.GetIdx()).y,
-             conf.GetAtomPosition(a.GetIdx()).z]
+            [
+                conf.GetAtomPosition(a.GetIdx()).x,
+                conf.GetAtomPosition(a.GetIdx()).y,
+                conf.GetAtomPosition(a.GetIdx()).z,
+            ]
             for a in out.GetAtoms()
         ]
     )
@@ -527,9 +528,11 @@ def flatten_to_view(mol: Chem.Mol, axes: np.ndarray, conf_id: int = -1) -> Chem.
 
     all_xyz = np.array(
         [
-            [conf.GetAtomPosition(a.GetIdx()).x,
-             conf.GetAtomPosition(a.GetIdx()).y,
-             conf.GetAtomPosition(a.GetIdx()).z]
+            [
+                conf.GetAtomPosition(a.GetIdx()).x,
+                conf.GetAtomPosition(a.GetIdx()).y,
+                conf.GetAtomPosition(a.GetIdx()).z,
+            ]
             for a in out.GetAtoms()
         ]
     )

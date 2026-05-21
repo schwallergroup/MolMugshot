@@ -42,20 +42,20 @@ SMILES = "CC(=O)[C@@H]1CCC[C@@H]2CC[C@H]1N2"
 # %%
 OUTPUT_SVG = "molecule_principal_view_acs.svg"
 OUTPUT_PNG = "molecule_principal_view_acs.png"
-GRID_OUTPUT_TEMPLATE = "grid_{n}.png"   # rendered when N_BEST > 1
-ANIMATION_OUTPUT = "animation.mp4"      # rendered when MAKE_ANIMATION = True
+GRID_OUTPUT_TEMPLATE = "grid_{n}.png"  # rendered when N_BEST > 1
+ANIMATION_OUTPUT = "animation.mp4"  # rendered when MAKE_ANIMATION = True
 
 # %% [markdown]
 # ## View search
 
 # %%
-N_BEST = 4                       # number of top views to render
-MIN_SEPARATION_DEG = 15.0        # min angular distance between top-N r3 axes
+N_BEST = 4  # number of top views to render
+MIN_SEPARATION_DEG = 15.0  # min angular distance between top-N r3 axes
 
-N_ANGLE_SAMPLES = 1000           # candidate samples in the spherical cap
-MAX_TILT_DEG = 60.0              # max tilt of r3 away from e3
-N_SPIRAL_TURNS = 8.0             # azimuthal turns (only used by "spiral")
-SAMPLING_METHOD = "fibonacci"    # "fibonacci" or "spiral"
+N_ANGLE_SAMPLES = 1000  # candidate samples in the spherical cap
+MAX_TILT_DEG = 60.0  # max tilt of r3 away from e3
+N_SPIRAL_TURNS = 8.0  # azimuthal turns (only used by "spiral")
+SAMPLING_METHOD = "fibonacci"  # "fibonacci" or "spiral"
 
 # Hetero-atom halo: hetero labels visually occupy space. Subtracts
 # HALO_RADIUS * (num_hetero in pair) from each pairwise distance when
@@ -76,11 +76,11 @@ FORCE_FIELD = "MMFF94s"
 # rescaled to `[1/MAX_THICKNESS_ZOOM, 1/MIN_THICKNESS_ZOOM]`.
 
 # %%
-MAX_THICKNESS_ZOOM = 3.0   # >= 1
-MIN_THICKNESS_ZOOM = 1.0   # <= 1
+MAX_THICKNESS_ZOOM = 3.0  # >= 1
+MIN_THICKNESS_ZOOM = 1.0  # <= 1
 
-NOISE_SIGMA_COEFF = 0.0     # gaussian noise on x,y as fraction of mean bond
-ADDITIONAL_ATOM_LABEL_PADDING = 0.02   # bond -> label whitespace
+NOISE_SIGMA_COEFF = 0.0  # gaussian noise on x,y as fraction of mean bond
+ADDITIONAL_ATOM_LABEL_PADDING = 0.02  # bond -> label whitespace
 DPI = 576
 
 # %% [markdown]
@@ -127,6 +127,7 @@ for k, v in enumerate(views):
 
 # %% [markdown]
 # ## Render best view
+
 
 # %%
 def _render(v):

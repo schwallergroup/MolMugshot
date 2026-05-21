@@ -37,7 +37,7 @@ def render_smiles(smiles: str, stem: str) -> None:
     print(f"\n=== {stem}: {smiles}")
     mol = Chem.MolFromSmiles(smiles)
     if mol is None:
-        print(f"  skip: invalid SMILES")
+        print("  skip: invalid SMILES")
         return
     np.random.seed(RANDOM_SEED)
     try:
@@ -48,7 +48,7 @@ def render_smiles(smiles: str, stem: str) -> None:
 
     heavy = heavy_atom_coords(mol_3d)
     is_hetero = heavy_atom_is_hetero(mol_3d)
-    axes, moments = principal_axes(heavy)
+    axes, _moments = principal_axes(heavy)
     views = top_n_views(
         heavy,
         axes,

@@ -67,7 +67,8 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("smiles", help="SMILES string of the molecule to draw")
     p.add_argument(
-        "-o", "--output",
+        "-o",
+        "--output",
         type=Path,
         default=None,
         help=(
@@ -76,21 +77,41 @@ def _build_parser() -> argparse.ArgumentParser:
             "it. Omit to open the interactive viewer."
         ),
     )
-    p.add_argument("-n", "--n-best", type=int, default=1,
-                   help="Number of top views to keep (default: 1)")
-    p.add_argument("--min-separation-deg", type=float, default=15.0,
-                   help="Min angular gap between top-N r3 axes (default: 15)")
+    p.add_argument(
+        "-n",
+        "--n-best",
+        type=int,
+        default=1,
+        help="Number of top views to keep (default: 1)",
+    )
+    p.add_argument(
+        "--min-separation-deg",
+        type=float,
+        default=15.0,
+        help="Min angular gap between top-N r3 axes (default: 15)",
+    )
 
-    p.add_argument("--method", choices=("fibonacci", "spiral"),
-                   default="fibonacci",
-                   help="Candidate-view sampling method (default: fibonacci)")
-    p.add_argument("--n-angle-samples", type=int, default=1000,
-                   help="Number of candidate views (default: 1000)")
+    p.add_argument(
+        "--method",
+        choices=("fibonacci", "spiral"),
+        default="fibonacci",
+        help="Candidate-view sampling method (default: fibonacci)",
+    )
+    p.add_argument(
+        "--n-angle-samples",
+        type=int,
+        default=1000,
+        help="Number of candidate views (default: 1000)",
+    )
 
     p.add_argument("--seed", type=int, default=22, help="RNG seed")
 
-    p.add_argument("--animation", type=Path, default=None,
-                   help="If given, also write an .mp4/.gif of the view sweep")
+    p.add_argument(
+        "--animation",
+        type=Path,
+        default=None,
+        help="If given, also write an .mp4/.gif of the view sweep",
+    )
     return p
 
 
@@ -107,7 +128,8 @@ def _render_all(args: argparse.Namespace):
     is_hetero = heavy_atom_is_hetero(mol_3d)
     axes, moments = principal_axes(heavy)
     views = top_n_views(
-        heavy, axes,
+        heavy,
+        axes,
         max_tilt_deg=_MAX_TILT_DEG,
         n=args.n_best,
         n_samples=args.n_angle_samples,
@@ -120,13 +142,16 @@ def _render_all(args: argparse.Namespace):
     )
     print(f"principal moments I1<I2<I3: {moments}")
     for k, v in enumerate(views):
-        print(f"  view {k}: tilt={v.tilt_deg:.2f}, "
-              f"in-plane={v.inplane_angle_deg:.2f}, "
-              f"min 2D dist={v.min_distance:.3f}")
+        print(
+            f"  view {k}: tilt={v.tilt_deg:.2f}, "
+            f"in-plane={v.inplane_angle_deg:.2f}, "
+            f"min 2D dist={v.min_distance:.3f}"
+        )
 
     def _render(v):
         return render_view(
-            mol_3d, v,
+            mol_3d,
+            v,
             max_thickness_zoom=_MAX_THICKNESS_ZOOM,
             min_thickness_zoom=_MIN_THICKNESS_ZOOM,
             noise_sigma_coeff=_NOISE_SIGMA_COEFF,
@@ -181,14 +206,11 @@ def _interactive_viewer(rendered, mirrored) -> None:
         "up / down : flip original <-> mirror    "
         "q : quit"
     )
-    fig.text(0.5, 0.06, legend, ha="center", va="center", fontsize=9,
-             color="#444")
+    fig.text(0.5, 0.06, legend, ha="center", va="center", fontsize=9, color="#444")
 
     def refresh():
         img_artist.set_data(panels[state["row"]][state["col"]])
-        ax.set_title(
-            f"view {state['col'] + 1}/{n}  -  {row_labels[state['row']]}"
-        )
+        ax.set_title(f"view {state['col'] + 1}/{n}  -  {row_labels[state['row']]}")
         fig.canvas.draw_idle()
 
     def on_key(event):

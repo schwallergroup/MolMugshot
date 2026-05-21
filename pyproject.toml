@@ -7,3 +7,47 @@ build-backend = "setuptools.build_meta"
 # For smarter version schemes and other configuration options,
 # check out https://github.com/pypa/setuptools_scm
 version_scheme = "no-guess-dev"
+
+[tool.ruff.lint]
+# possible rules: https://beta.ruff.rs/docs/rules/
+select = [
+  "B",   # flake8-bugbear
+  "C",   # flake8-comprehensions
+  "E",   # pycodestyle errors
+  "F",   # pyflakes
+  "I",   # isort
+  "W",   # pycodestyle warnings
+  "PL",  # pylint
+  "N",   # pep-8 variable names
+  "S",   # flake8-bandit
+  "RUF", # ruff rules
+]
+
+ignore = [
+  "ANN002", # missing type annotation for *args
+  "ANN003", # missing type annotation for **kwargs
+  "B027",   # abstract decorator for property but deprecated in ABC
+  "D100",   # module docstrings
+  "D104",   # package docstrings
+  "D203",
+  "D213",
+  "D401",   # imperative mood for the first line
+  "D407",   # dashed underline after Returns
+  "E402",
+  "E741",   # ambiguous variable name
+  "N801",
+  "N806",
+  "N803",
+  "N812",
+  "N815",
+  "N816",
+  "PLW2901",
+  "PLR2004",
+  "RUF013", # implicit optional -> should be removed when annotation is added
+  "S101",   # use of assert
+  "PLR0133", # constant check
+  "PLR0913", # too many arguments (rendering/animation entry points have many knobs)
+  "PLR0915", # too many statements
+  "C901",    # function too complex
+  "PLC0415", # non-top-level imports (used deliberately for lazy CLI imports)
+]

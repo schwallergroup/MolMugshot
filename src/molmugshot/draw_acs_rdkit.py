@@ -30,8 +30,7 @@ _bond_path_re = re.compile(
     r"style='[^']*?stroke:(#[0-9A-Fa-f]+|none)[^']*?stroke-width:([0-9.]+)px[^']*'\s*/>"
 )
 _joint_path_re = re.compile(
-    r"<path\s+d='([^']+)'\s+"
-    r"style='[^']*?stroke-width:([0-9.]+)px[^']*'\s*/>"
+    r"<path\s+d='([^']+)'\s+" r"style='[^']*?stroke-width:([0-9.]+)px[^']*'\s*/>"
 )
 
 
@@ -194,9 +193,7 @@ def mirrored_view(view):
     return replace(view, axes=mirrored_axes)
 
 
-def build_grid(
-    original_pngs: list[bytes], mirror_pngs: list[bytes]
-) -> Image.Image:
+def build_grid(original_pngs: list[bytes], mirror_pngs: list[bytes]) -> Image.Image:
     """Stack PNGs into a 2 x N grid: top row originals, bottom row mirrors.
     Cells are padded with white to a common size.
     """
@@ -206,7 +203,7 @@ def build_grid(
     cell_h = max(im.height for im in top + bot)
     n = len(top)
     grid = Image.new("RGBA", (cell_w * n, cell_h * 2), (255, 255, 255, 255))
-    for i, (t, b) in enumerate(zip(top, bot)):
+    for i, (t, b) in enumerate(zip(top, bot, strict=True)):
         xt = i * cell_w + (cell_w - t.width) // 2
         yt = (cell_h - t.height) // 2
         grid.paste(t, (xt, yt), t)
