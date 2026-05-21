@@ -1,8 +1,8 @@
 ===============
-better2ddrawing
+molmugshot
 ===============
 
-This is the documentation of **better2ddrawing**.
+This is the documentation of **molmugshot**.
 
 .. note::
 

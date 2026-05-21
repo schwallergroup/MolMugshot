@@ -1,0 +1,83 @@
+<?xml version='1.0' encoding='iso-8859-1'?>
+<svg version='1.1' baseProfile='full'
+              xmlns='http://www.w3.org/2000/svg'
+                      xmlns:rdkit='http://www.rdkit.org/xml'
+                      xmlns:xlink='http://www.w3.org/1999/xlink'
+                  xml:space='preserve'
+width='64px' height='64px' viewBox='0 0 64 64'>
+<!-- END OF HEADER -->
+<rect style='opacity:1.0;fill:#FFFFFF;stroke:none' width='64.0' height='64.0' x='0.0' y='0.0'> </rect>
+<polygon class='bond-0 atom-0 atom-1' points='5.22,36.71 14.36,27.15 13.84,26.65 4.78,36.29' fill='#000000' stroke='none' />
+<polygon class='bond-1 atom-1 atom-2' points='15.94,27.27 13.17,19.86 12.43,20.14 15.26,27.53' fill='#000000' stroke='none' />
+<polygon class='bond-1 atom-1 atom-2' points='13.44,27.77 10.77,20.76 10.03,21.04 12.76,28.03' fill='#000000' stroke='none' />
+<polygon class='bond-2 atom-1 atom-3' points='13.99,27.25 28.78,31.98 29.02,31.22 14.21,26.55' fill='#000000' stroke='none' />
+<polygon class='bond-3 atom-3 atom-4' points='28.50,31.62 29.25,47.12 30.15,47.08 29.30,31.58' fill='#000000' stroke='none' />
+<polygon class='bond-4 atom-4 atom-5' points='29.53,47.51 44.22,53.54 44.58,52.66 29.87,46.69' fill='#000000' stroke='none' />
+<polygon class='bond-5 atom-5 atom-6' points='44.70,53.47 56.77,43.63 56.23,42.97 44.10,52.73' fill='#000000' stroke='none' />
+<polygon class='bond-6 atom-6 atom-7' points='56.92,43.34 58.38,30.36 57.22,30.24 56.08,43.26' fill='#000000' stroke='none' />
+<polygon class='bond-7 atom-7 atom-8' points='58.38,30.33 58.84,16.72 57.96,16.68 57.22,30.27' fill='#000000' stroke='none' />
+<polygon class='bond-8 atom-8 atom-9' points='58.58,16.30 44.08,9.88 43.72,10.72 58.22,17.10' fill='#000000' stroke='none' />
+<polygon class='bond-9 atom-9 atom-10' points='43.54,10.03 34.74,21.45 35.66,22.15 44.26,10.57' fill='#000000' stroke='none' />
+<polygon class='bond-10 atom-10 atom-11' points='34.88,22.28 37.40,24.35 38.40,22.85 35.52,21.32' fill='#000000' stroke='none' />
+<polygon class='bond-11 atom-10 atom-3' points='34.72,21.49 28.57,31.39 29.23,31.81 35.68,22.11' fill='#000000' stroke='none' />
+<polygon class='bond-12 atom-11 atom-7' points='49.58,30.09 57.72,30.87 57.88,29.73 49.82,28.31' fill='#000000' stroke='none' />
+<path d='M 13.6,27.4 L 14.1,26.9 L 14.8,27.1' style='fill:none;stroke:#000000;stroke-width:0.727px;stroke-linecap:butt;stroke-linejoin:miter;stroke-miterlimit:10;stroke-opacity:1;' />
+<path d='M 29.7,46.3 L 29.7,47.1 L 30.4,47.4' style='fill:none;stroke:#000000;stroke-width:0.893px;stroke-linecap:butt;stroke-linejoin:miter;stroke-miterlimit:10;stroke-opacity:1;' />
+<path d='M 43.7,52.8 L 44.4,53.1 L 45.0,52.6' style='fill:none;stroke:#000000;stroke-width:0.947px;stroke-linecap:butt;stroke-linejoin:miter;stroke-miterlimit:10;stroke-opacity:1;' />
+<path d='M 55.9,43.8 L 56.5,43.3 L 56.6,42.7' style='fill:none;stroke:#000000;stroke-width:0.844px;stroke-linecap:butt;stroke-linejoin:miter;stroke-miterlimit:10;stroke-opacity:1;' />
+<path d='M 58.4,17.4 L 58.4,16.7 L 57.7,16.4' style='fill:none;stroke:#000000;stroke-width:0.872px;stroke-linecap:butt;stroke-linejoin:miter;stroke-miterlimit:10;stroke-opacity:1;' />
+<path d='M 44.7,10.6 L 43.9,10.3 L 43.5,10.9' style='fill:none;stroke:#000000;stroke-width:0.911px;stroke-linecap:butt;stroke-linejoin:miter;stroke-miterlimit:10;stroke-opacity:1;' />
+<path class='atom-2' d='M 12.5 15.6
+Q 12.5 16.6, 12.2 17.4
+Q 11.8 18.2, 11.2 18.6
+Q 10.5 19.0, 9.7 19.0
+Q 8.8 19.0, 8.2 18.6
+Q 7.5 18.2, 7.2 17.4
+Q 6.8 16.7, 6.8 15.7
+L 6.8 15.1
+Q 6.8 14.1, 7.2 13.3
+Q 7.5 12.5, 8.2 12.1
+Q 8.8 11.7, 9.7 11.7
+Q 10.5 11.7, 11.2 12.1
+Q 11.8 12.5, 12.2 13.3
+Q 12.5 14.1, 12.5 15.1
+L 12.5 15.6
+M 11.6 15.1
+Q 11.6 13.9, 11.1 13.2
+Q 10.6 12.5, 9.7 12.5
+Q 8.8 12.5, 8.3 13.2
+Q 7.8 13.9, 7.7 15.1
+L 7.7 15.6
+Q 7.7 16.8, 8.2 17.5
+Q 8.8 18.2, 9.7 18.2
+Q 10.6 18.2, 11.1 17.6
+Q 11.6 16.9, 11.6 15.7
+L 11.6 15.1
+' fill='#000000'/>
+<path class='atom-11' d='M 41.4 32.1
+L 40.5 32.1
+L 40.5 28.8
+L 36.9 28.8
+L 36.9 32.1
+L 36.0 32.1
+L 36.0 25.0
+L 36.9 25.0
+L 36.9 28.1
+L 40.5 28.1
+L 40.5 25.0
+L 41.4 25.0
+L 41.4 32.1
+' fill='#000000'/>
+<path class='atom-11' d='M 48.3 32.1
+L 47.3 32.1
+L 43.7 26.6
+L 43.7 32.1
+L 42.8 32.1
+L 42.8 25.0
+L 43.7 25.0
+L 47.3 30.5
+L 47.3 25.0
+L 48.3 25.0
+L 48.3 32.1
+' fill='#000000'/>
+</svg>

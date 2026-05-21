@@ -1,6 +1,6 @@
 import pytest
 
-from better2ddrawing.skeleton import fib, main
+from molmugshot.skeleton import fib, main
 
 __author__ = "Theo Neukomm"
 __copyright__ = "Theo Neukomm"

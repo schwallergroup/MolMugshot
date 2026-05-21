@@ -1,5 +1,5 @@
 """
-    Setup file for better2ddrawing.
+    Setup file for molmugshot.
     Use setup.cfg to configure your project.
 
     This file was generated with PyScaffold 4.6.

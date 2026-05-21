@@ -1,0 +1,15 @@
+repos:
+  - repo: local
+    hooks:
+      - id: animation-thumbnail
+        name: regenerate README animation thumbnail
+        language: system
+        entry: scripts/regen_animation_thumb.sh
+        files: ^data/animation\.mp4$
+        pass_filenames: false
+
+      - id: jupytext-sync
+        name: jupytext --sync and re-stage paired notebook file
+        language: system
+        entry: scripts/jupytext_sync_and_stage.sh
+        files: ^notebooks/.*\.(py|ipynb)$

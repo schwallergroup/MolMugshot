@@ -1,0 +1,247 @@
+"""Command-line entry point for molmugshot.
+
+Examples
+--------
+Interactive viewer (top-N + mirrors browsable with arrow keys)::
+
+    molmugshot "CC(=O)[C@@H]1CCC[C@@H]2CC[C@H]1N2" --n-best 4
+
+Save a single best PNG::
+
+    molmugshot "<SMILES>" -o molecule.png
+
+Save best PNG + 2 x N_BEST grid PNG (originals / mirrors)::
+
+    molmugshot "<SMILES>" -o molecule.png --n-best 4
+
+Add an animation of the candidate-view sweep::
+
+    molmugshot "<SMILES>" -o molecule.png --animation sweep.mp4
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from io import BytesIO
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+from rdkit import Chem
+
+from molmugshot.draw_acs_rdkit import build_grid, mirrored_view, render_view
+from molmugshot.principal_view import (
+    embed_3d,
+    heavy_atom_coords,
+    heavy_atom_is_hetero,
+    principal_axes,
+    top_n_views,
+)
+
+# Fixed defaults -- tweak in code, not from the CLI.
+_FORCE_FIELD = "MMFF94s"
+_HALO_RADIUS = 0.5
+_DPI = 576
+_ANIM_FPS = 30
+_ANIM_DURATION_S = 34.0
+_ANIM_HOLD_BEST_S = 4.0
+_MAX_THICKNESS_ZOOM = 3.0
+_MIN_THICKNESS_ZOOM = 1.0
+_NOISE_SIGMA_COEFF = 0.0
+_LABEL_PADDING = 0.02
+# Sampling: max_tilt_deg=None lets the library pick the right default per
+# method (180 for fibonacci, 60 for spiral). n_turns only affects spiral.
+_MAX_TILT_DEG: float | None = None
+_N_TURNS = 8.0
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="molmugshot",
+        description=(
+            "Render an ACS-style 2D drawing from SMILES using a 3D-derived "
+            "principal-axis view. Without --output, opens an interactive "
+            "browser of the top-N views and their mirrors."
+        ),
+    )
+    p.add_argument("smiles", help="SMILES string of the molecule to draw")
+    p.add_argument(
+        "-o", "--output",
+        type=Path,
+        default=None,
+        help=(
+            "Output path for the best view (PNG or SVG by extension). When "
+            "--n-best > 1, a sibling 2 x N grid PNG is also written next to "
+            "it. Omit to open the interactive viewer."
+        ),
+    )
+    p.add_argument("-n", "--n-best", type=int, default=1,
+                   help="Number of top views to keep (default: 1)")
+    p.add_argument("--min-separation-deg", type=float, default=15.0,
+                   help="Min angular gap between top-N r3 axes (default: 15)")
+
+    p.add_argument("--method", choices=("fibonacci", "spiral"),
+                   default="fibonacci",
+                   help="Candidate-view sampling method (default: fibonacci)")
+    p.add_argument("--n-angle-samples", type=int, default=1000,
+                   help="Number of candidate views (default: 1000)")
+
+    p.add_argument("--seed", type=int, default=22, help="RNG seed")
+
+    p.add_argument("--animation", type=Path, default=None,
+                   help="If given, also write an .mp4/.gif of the view sweep")
+    return p
+
+
+def _render_all(args: argparse.Namespace):
+    mol = Chem.MolFromSmiles(args.smiles)
+    if mol is None:
+        print(f"error: invalid SMILES: {args.smiles!r}", file=sys.stderr)
+        sys.exit(2)
+
+    np.random.seed(args.seed)
+    mol_3d = embed_3d(mol, seed=args.seed, force_field=_FORCE_FIELD)
+
+    heavy = heavy_atom_coords(mol_3d)
+    is_hetero = heavy_atom_is_hetero(mol_3d)
+    axes, moments = principal_axes(heavy)
+    views = top_n_views(
+        heavy, axes,
+        max_tilt_deg=_MAX_TILT_DEG,
+        n=args.n_best,
+        n_samples=args.n_angle_samples,
+        n_turns=_N_TURNS,
+        is_hetero=is_hetero,
+        halo_radius=_HALO_RADIUS,
+        mol=mol_3d,
+        method=args.method,
+        min_separation_deg=args.min_separation_deg,
+    )
+    print(f"principal moments I1<I2<I3: {moments}")
+    for k, v in enumerate(views):
+        print(f"  view {k}: tilt={v.tilt_deg:.2f}, "
+              f"in-plane={v.inplane_angle_deg:.2f}, "
+              f"min 2D dist={v.min_distance:.3f}")
+
+    def _render(v):
+        return render_view(
+            mol_3d, v,
+            max_thickness_zoom=_MAX_THICKNESS_ZOOM,
+            min_thickness_zoom=_MIN_THICKNESS_ZOOM,
+            noise_sigma_coeff=_NOISE_SIGMA_COEFF,
+            random_seed=args.seed,
+            additional_atom_label_padding=_LABEL_PADDING,
+            dpi=_DPI,
+        )
+
+    rendered = [_render(v) for v in views]
+    mirrored = [_render(mirrored_view(v)) for v in views]
+    return mol_3d, views, rendered, mirrored
+
+
+def _save(args: argparse.Namespace, rendered, mirrored) -> None:
+    out: Path = args.output
+    best_svg, best_png = rendered[0]
+    if out.suffix.lower() == ".svg":
+        out.write_text(best_svg)
+    else:
+        out.write_bytes(best_png)
+    print(f"wrote {out}")
+
+    if args.n_best > 1:
+        grid = build_grid(
+            [png for _, png in rendered],
+            [png for _, png in mirrored],
+        )
+        grid_path = out.with_name(f"{out.stem}_grid_{args.n_best}.png")
+        grid.save(grid_path)
+        print(f"wrote {grid_path}: 2 x {args.n_best}")
+
+
+def _interactive_viewer(rendered, mirrored) -> None:
+    import matplotlib.pyplot as plt
+
+    n = len(rendered)
+    originals = [np.asarray(Image.open(BytesIO(p))) for _, p in rendered]
+    mirrors = [np.asarray(Image.open(BytesIO(p))) for _, p in mirrored]
+    panels = [originals, mirrors]  # panels[0] = originals, panels[1] = mirrors
+    row_labels = ("original", "mirror")
+
+    state = {"col": 0, "row": 0}
+
+    fig, ax = plt.subplots(figsize=(7, 7))
+    fig.subplots_adjust(bottom=0.18)
+    ax.set_xticks([])
+    ax.set_yticks([])
+    img_artist = ax.imshow(panels[0][0])
+
+    legend = (
+        "left / right : switch view (1 .. N)    "
+        "up / down : flip original <-> mirror    "
+        "q : quit"
+    )
+    fig.text(0.5, 0.06, legend, ha="center", va="center", fontsize=9,
+             color="#444")
+
+    def refresh():
+        img_artist.set_data(panels[state["row"]][state["col"]])
+        ax.set_title(
+            f"view {state['col'] + 1}/{n}  -  {row_labels[state['row']]}"
+        )
+        fig.canvas.draw_idle()
+
+    def on_key(event):
+        if event.key in ("right", "l"):
+            state["col"] = (state["col"] + 1) % n
+            refresh()
+        elif event.key in ("left", "h"):
+            state["col"] = (state["col"] - 1) % n
+            refresh()
+        elif event.key in ("up", "down", "j", "k"):
+            state["row"] = 1 - state["row"]
+            refresh()
+        elif event.key in ("q", "escape"):
+            plt.close(fig)
+
+    fig.canvas.mpl_connect("key_press_event", on_key)
+    refresh()
+    plt.show()
+
+
+def _maybe_animate(args: argparse.Namespace) -> None:
+    if args.animation is None:
+        return
+    from molmugshot.animate import animate_spiral
+
+    path = animate_spiral(
+        args.smiles,
+        str(args.animation),
+        fps=_ANIM_FPS,
+        duration_s=_ANIM_DURATION_S,
+        hold_best_s=_ANIM_HOLD_BEST_S,
+        n_spiral_samples=args.n_angle_samples,
+        max_tilt_deg=_MAX_TILT_DEG,
+        n_turns=_N_TURNS,
+        method=args.method,
+        halo_radius=_HALO_RADIUS,
+        seed=args.seed,
+        force_field=_FORCE_FIELD,
+    )
+    print(f"wrote {path}")
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = _build_parser().parse_args(argv)
+    _, _, rendered, mirrored = _render_all(args)
+
+    if args.output is not None:
+        _save(args, rendered, mirrored)
+    else:
+        _interactive_viewer(rendered, mirrored)
+
+    _maybe_animate(args)
+
+
+if __name__ == "__main__":
+    main()

@@ -52,3 +52,9 @@ MANIFEST
 .venv*/
 .conda*/
 .python-version
+
+# Notebooks: only track .py, .ipynb, and jupytext.toml
+notebooks/*
+!notebooks/*.py
+!notebooks/*.ipynb
+!notebooks/jupytext.toml

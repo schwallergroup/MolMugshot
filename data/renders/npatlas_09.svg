@@ -1,0 +1,25 @@
+<?xml version='1.0' encoding='iso-8859-1'?>
+<svg version='1.1' baseProfile='full'
+              xmlns='http://www.w3.org/2000/svg'
+                      xmlns:rdkit='http://www.rdkit.org/xml'
+                      xmlns:xlink='http://www.w3.org/1999/xlink'
+                  xml:space='preserve'
+width='74px' height='41px' viewBox='0 0 74 41'>
+<!-- END OF HEADER -->
+<rect style='opacity:1.0;fill:#FFFFFF;stroke:none' width='74.0' height='41.0' x='0.0' y='0.0'> </rect>
+<polygon class='bond-0 atom-0 atom-1' points='4.58,14.20 20.28,19.01 20.52,18.19 4.82,13.40' fill='#000000' stroke='none' />
+<polygon class='bond-1 atom-1 atom-2' points='20.49,19.02 29.87,16.79 29.73,16.21 20.31,18.18' fill='#000000' stroke='none' />
+<polygon class='bond-1 atom-1 atom-2' points='24.50,20.62 29.67,19.29 29.53,18.71 24.30,19.78' fill='#000000' stroke='none' />
+<polygon class='bond-2 atom-2 atom-3' points='29.70,16.78 44.89,22.40 45.11,21.80 29.90,16.22' fill='#000000' stroke='none' />
+<polygon class='bond-3 atom-3 atom-4' points='44.68,22.09 44.11,37.99 44.89,38.01 45.32,22.11' fill='#000000' stroke='none' />
+<polygon class='bond-4 atom-4 atom-5' points='44.87,37.87 42.56,29.94 41.04,30.46 44.13,38.13' fill='#000000' stroke='none' />
+<polygon class='bond-5 atom-5 atom-6' points='42.00,29.42 25.72,25.23 25.28,26.97 41.60,30.98' fill='#000000' stroke='none' />
+<polygon class='bond-6 atom-5 atom-7' points='42.42,30.71 52.53,17.95 51.67,17.25 41.18,29.69' fill='#000000' stroke='none' />
+<polygon class='bond-7 atom-7 atom-8' points='52.65,17.51 50.27,1.97 48.73,2.23 51.55,17.69' fill='#000000' stroke='none' />
+<polygon class='bond-8 atom-7 atom-9' points='52.00,18.15 68.59,21.19 68.81,20.01 52.20,17.05' fill='#000000' stroke='none' />
+<polygon class='bond-9 atom-6 atom-1' points='26.24,25.59 20.75,18.36 20.05,18.84 24.76,26.61' fill='#000000' stroke='none' />
+<polygon class='bond-10 atom-7 atom-3' points='51.80,17.13 44.83,21.83 45.17,22.37 52.40,18.07' fill='#000000' stroke='none' />
+<path d='M 29.3,16.6 L 29.8,16.5 L 30.6,16.8' style='fill:none;stroke:#000000;stroke-width:0.600px;stroke-linecap:butt;stroke-linejoin:miter;stroke-miterlimit:10;stroke-opacity:1;' />
+<path d='M 44.5,37.3 L 44.5,38.0 L 44.4,37.7' style='fill:none;stroke:#000000;stroke-width:0.777px;stroke-linecap:butt;stroke-linejoin:miter;stroke-miterlimit:10;stroke-opacity:1;' />
+<path d='M 26.3,26.3 L 25.5,26.1 L 25.3,25.8' style='fill:none;stroke:#000000;stroke-width:1.800px;stroke-linecap:butt;stroke-linejoin:miter;stroke-miterlimit:10;stroke-opacity:1;' />
+</svg>
