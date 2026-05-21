@@ -37,7 +37,7 @@ Useful when you want to draw:
 Clone the repository and `pip install` it:
 
 ```bash
-git clone <repo-url> molmugshot
+git clone https://github.com/schwallergroup/MolMugshot.git molmugshot
 cd molmugshot
 pip install -e .
 ```
