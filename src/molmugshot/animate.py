@@ -124,7 +124,7 @@ def animate_spiral(
     ax_mol.set_ylim(ylim)
     ax_mol.set_xticks([])
     ax_mol.set_yticks([])
-    ax_mol.set_title("spiral view")
+    ax_mol.set_title("2D projection")
 
     # Translucent green ghost of the optimal projection, always visible.
     best_idx = int(np.argmax(min_distances))
@@ -200,7 +200,7 @@ def animate_spiral(
 
     ax_plot.set_xlim(0, n_spiral_samples - 1)
     ax_plot.set_ylim(min_distances.min() * 0.95, min_distances.max() * 1.05)
-    ax_plot.set_xlabel("spiral sample")
+    ax_plot.set_xlabel("angle sample")
     ax_plot.set_ylabel("min 2D heavy-atom distance")
     (line_plot,) = ax_plot.plot([], [], color="#d62728", lw=1.5)
     (marker,) = ax_plot.plot([], [], "o", color="#d62728", ms=5)
