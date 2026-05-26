@@ -24,6 +24,9 @@ from rdkit.Chem import Draw
 from molmugshot.principal_view import view_with_depth
 
 _coord_re = re.compile(r"(-?\d+\.?\d*),(-?\d+\.?\d*)")
+_viewbox_re = re.compile(
+    r"viewBox=['\"]([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)['\"]"
+)
 _bond_path_re = re.compile(
     r"<path class='bond-(\d+) atom-(\d+) atom-(\d+)'\s+"
     r"d='([^']+)'\s+"
@@ -44,6 +47,7 @@ def render_view(
     random_seed: int = 22,
     additional_atom_label_padding: float = 0.02,
     dpi: int = 576,
+    frame_only: bool = False,
 ) -> tuple[str, bytes]:
     """Render one ``ViewResult`` to ``(svg_text, png_bytes)`` using ACS style
     with depth-cued bond widths.
@@ -74,6 +78,18 @@ def render_view(
     heavy_depth = depth_per_atom[heavy_mask]
     mol_2d = Chem.RemoveHs(mol_2d)
     Chem.RemoveStereochemistry(mol_2d)
+
+    if frame_only:
+        # Demote every bond to a single bond and clear aromaticity so the
+        # drawer renders a skeletal frame (no parallel double-bond lines, no
+        # aromatic circles). SetNoImplicit avoids ghost-H labels on atoms
+        # that become under-valent after the demotion (e.g. aromatic C).
+        for bond in mol_2d.GetBonds():
+            bond.SetBondType(Chem.BondType.SINGLE)
+            bond.SetIsAromatic(False)
+        for atom in mol_2d.GetAtoms():
+            atom.SetIsAromatic(False)
+            atom.SetNoImplicit(True)
 
     mean_bond_length = Draw.rdMolDraw2D.MeanBondLength(mol_2d)
     sigma = noise_sigma_coeff * mean_bond_length
@@ -170,6 +186,19 @@ def render_view(
         )
 
     svg = _joint_path_re.sub(scale_joint, svg)
+
+    if frame_only:
+        vb = _viewbox_re.search(svg)
+        if vb is not None:
+            vx, vy, vw, vh = (float(s) for s in vb.groups())
+            pad = 0.015 * max(vw, vh)
+            font_size = 0.035 * min(vw, vh)
+            label = (
+                f"<text x='{vx + vw - pad:.2f}' y='{vy + vh - pad:.2f}' "
+                f"text-anchor='end' font-family='sans-serif' font-style='italic' "
+                f"font-size='{font_size:.2f}' fill='#888888'>Frame-only</text>"
+            )
+            svg = svg.replace("</svg>", f"{label}</svg>", 1)
 
     png_buf = BytesIO()
     cairosvg.svg2png(

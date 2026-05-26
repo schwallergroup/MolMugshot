@@ -42,8 +42,8 @@ from molmugshot.principal_view import (
 # Fixed defaults -- tweak in code, not from the CLI.
 _FORCE_FIELD = "MMFF94s"
 _HALO_RADIUS = 0.5
-_DPI = 576
-_ANIM_FPS = 30
+_DPI = 360
+_ANIM_FPS = 24
 _ANIM_DURATION_S = 34.0
 _ANIM_HOLD_BEST_S = 4.0
 _MAX_THICKNESS_ZOOM = 3.0
@@ -107,6 +107,14 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--seed", type=int, default=22, help="RNG seed")
 
     p.add_argument(
+        "--frame-only",
+        action="store_true",
+        help=(
+            "Render bonds as single lines (no double/triple/aromatic "
+            "decorations) and watermark the image 'Frame-only'."
+        ),
+    )
+    p.add_argument(
         "--animation",
         type=Path,
         default=None,
@@ -158,6 +166,7 @@ def _render_all(args: argparse.Namespace):
             random_seed=args.seed,
             additional_atom_label_padding=_LABEL_PADDING,
             dpi=_DPI,
+            frame_only=args.frame_only,
         )
 
     rendered = [_render(v) for v in views]
