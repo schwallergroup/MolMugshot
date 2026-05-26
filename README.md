@@ -31,19 +31,9 @@ Pick a good 2D depiction of a molecule by looking at it in 3D first.
   </tr>
 </table>
 </p>
-
+<p align="center"><sub>Four bridged natural products from <a href="https://www.npatlas.org/">NPAtlas</a> and other visually appealing 3D molecules, rendered straight from SMILES.</sub></p>
 
 https://github.com/user-attachments/assets/2a226e56-5d25-43c7-98e1-3410b0087278
-
-
-<p align="center"><sub>Four bridged natural products from <a href="https://www.npatlas.org/">NPAtlas</a>, rendered straight from SMILES.</sub></p>
-
-<p align="center">
-  <a href="https://github.com/user-attachments/assets/5d0cf3b7-5ba5-4867-bf60-d67c05ba352f">
-    <img src="data/molmugshot_thumb.png" width="480" alt="Click to play the molmugshot animation"/>
-  </a>
-</p>
-
 <p align="center"><sub>Created using <a href="https://github.com/3b1b/manim">manim</a></sub></p>
 
 ## Why
