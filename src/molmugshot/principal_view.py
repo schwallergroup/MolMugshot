@@ -30,7 +30,7 @@ def embed_3d(
     force_field: str = "MMFF94s",
     max_iters: int = 500,
     n_confs: int = 3,
-    n_retry_seeds: int = 3,
+    n_retry_seeds: int = 4,
 ) -> Chem.Mol:
     """Return a copy of ``mol`` with a single optimized 3D conformer.
 
@@ -52,24 +52,54 @@ def embed_3d(
     params.randomSeed = seed
     conf_ids = list(AllChem.EmbedMultipleConfs(mol_h, numConfs=n_confs, params=params))
 
-    # (2) Single-conformer retries with relaxed parameters.
+    # (2) Single-conformer retries, progressively relaxing heuristics from
+    # gentlest to harshest. Each tier costs a bit of geometric fidelity, so we
+    # stop at the first one that works. The final MMFF/UFF minimization below
+    # cleans up any residual buckling on unstrained rings.
     if not conf_ids:
         print(
-            f"embed_3d: multi-conformer pass (n_confs={n_confs}) produced "
-            f"no conformer; retrying with relaxed parameters..."
+            "Couldn't find a suitable structure with RDKit's heuristics, "
+            "trying more permissive ones..."
         )
-        for k in range(n_retry_seeds):
+        tiers = [
+            # Random coords + small-ring torsions: helps strained small rings.
+            {"useRandomCoords": True, "useSmallRingTorsions": True},
+            # Drop CSD-derived torsion preferences.
+            {
+                "useRandomCoords": True,
+                "useSmallRingTorsions": True,
+                "useExpTorsionAnglePrefs": False,
+            },
+            # Drop sp2 / aromatic-planarity "basic knowledge" — unlocks
+            # helically strained PAHs like [6]helicene whose terminal rings
+            # are forced close in space but far along the bond graph.
+            {
+                "useRandomCoords": True,
+                "useSmallRingTorsions": True,
+                "useExpTorsionAnglePrefs": False,
+                "useBasicKnowledge": False,
+            },
+            # Last resort: loosen bounds smoothing and chirality enforcement.
+            {
+                "useRandomCoords": True,
+                "useSmallRingTorsions": True,
+                "useExpTorsionAnglePrefs": False,
+                "useBasicKnowledge": False,
+                "ignoreSmoothingFailures": True,
+                "enforceChirality": False,
+            },
+        ]
+        for k, overrides in enumerate(tiers[:n_retry_seeds]):
             params = AllChem.ETKDGv3()
             params.randomSeed = seed + 1 + k
-            params.useRandomCoords = True
-            params.useSmallRingTorsions = True
-            # On the last attempts also loosen smoothing / bounds checks.
-            if k >= n_retry_seeds // 2:
-                params.ignoreSmoothingFailures = True
-                params.enforceChirality = False
+            for attr, value in overrides.items():
+                setattr(params, attr, value)
             if AllChem.EmbedMolecule(mol_h, params) == 0:
                 conf_ids = [mol_h.GetConformer().GetId()]
-                print(f"embed_3d: succeeded on retry {k + 1}/{n_retry_seeds}")
+                print(
+                    f"embed_3d: succeeded on tier {k + 1}/{len(tiers)} "
+                    f"(relaxed: {', '.join(overrides)})"
+                )
                 break
 
     if not conf_ids:
