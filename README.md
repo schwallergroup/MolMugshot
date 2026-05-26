@@ -35,7 +35,9 @@ Pick a good 2D depiction of a molecule by looking at it in 3D first.
 <p align="center"><sub>Four bridged natural products from <a href="https://www.npatlas.org/">NPAtlas</a>, rendered straight from SMILES.</sub></p>
 
 <p align="center">
-  https://github.com/user-attachments/assets/5d0cf3b7-5ba5-4867-bf60-d67c05ba352f
+  <a href="https://github.com/schwallergroup/MolMugshot/raw/main/data/molmugshot.mp4">
+    <img src="data/molmugshot_thumb.png" width="480" alt="Click to play the molmugshot animation"/>
+  </a>
 </p>
 
 <p align="center"><sub>Created using <a href="https://github.com/3b1b/manim">manim</a></sub></p>
