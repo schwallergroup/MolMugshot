@@ -48,6 +48,7 @@ def render_view(
     additional_atom_label_padding: float = 0.02,
     dpi: int = 576,
     frame_only: bool = False,
+    methyl_labels: bool = False,
 ) -> tuple[str, bytes]:
     """Render one ``ViewResult`` to ``(svg_text, png_bytes)`` using ACS style
     with depth-cued bond widths.
@@ -90,6 +91,15 @@ def render_view(
         for atom in mol_2d.GetAtoms():
             atom.SetIsAromatic(False)
             atom.SetNoImplicit(True)
+
+    if methyl_labels:
+        for atom in mol_2d.GetAtoms():
+            if (
+                atom.GetAtomicNum() == 6
+                and atom.GetDegree() == 1
+                and atom.GetTotalNumHs(includeNeighbors=True) == 3
+            ):
+                atom.SetProp("atomLabel", "Me")
 
     mean_bond_length = Draw.rdMolDraw2D.MeanBondLength(mol_2d)
     sigma = noise_sigma_coeff * mean_bond_length

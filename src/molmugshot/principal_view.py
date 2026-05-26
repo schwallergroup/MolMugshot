@@ -19,7 +19,7 @@ from typing import Iterable
 
 import numpy as np
 from rdkit import Chem
-from rdkit.Chem import AllChem
+from rdkit.Chem import AllChem, rdMolTransforms
 
 # --- 3D embedding ------------------------------------------------------------
 
@@ -179,6 +179,23 @@ def linear_carbon_mask(mol: Chem.Mol, coords_2d: np.ndarray) -> np.ndarray:
         if float(v0 @ v1) < -0.95:
             mask[k] = True
     return mask
+
+
+def terminal_methyl_mask(mol: Chem.Mol) -> np.ndarray:
+    """Boolean per heavy atom (same order as ``heavy_atom_coords``), True for
+    terminal CH3 carbons: a carbon with exactly one heavy neighbor and three
+    hydrogens (explicit or implicit). Useful when methyls will be drawn as a
+    "Me" label and therefore occupy visual space like a heteroatom.
+    """
+    return np.array(
+        [
+            a.GetAtomicNum() == 6
+            and sum(1 for n in a.GetNeighbors() if n.GetAtomicNum() != 1) == 1
+            and a.GetTotalNumHs(includeNeighbors=True) == 3
+            for a in mol.GetAtoms()
+            if a.GetAtomicNum() != 1
+        ]
+    )
 
 
 def heavy_atom_is_hetero(mol: Chem.Mol) -> np.ndarray:
@@ -468,6 +485,153 @@ def top_n_views(
             )
         )
     return results
+
+
+def find_rotatable_dihedrals(mol: Chem.Mol) -> list[tuple[int, int, int, int]]:
+    """Return ``(i, j, k, l)`` atom-index quadruples for every non-terminal,
+    non-ring single bond ``j-k``, with ``i`` a heavy neighbor of ``j`` (not ``k``)
+    and ``l`` a heavy neighbor of ``k`` (not ``j``).
+
+    Each bond yields TWO entries: ``(i, j, k, l)`` and ``(l, k, j, i)``. RDKit's
+    ``SetDihedralDeg`` rotates the subtree on the ``l`` side around the ``j-k``
+    axis while ``i``'s side stays anchored, so swapping the ordering changes
+    which subtree moves in the lab frame. The two are equivalent up to a rigid
+    rotation around ``j-k``, but project differently onto a fixed view axis,
+    so we treat them as separate candidates.
+
+    Bonds where either side lacks a heavy neighbor besides the bond partner
+    are skipped: rotating them moves only hydrogens, which can't change
+    heavy-atom 2D distances.
+    """
+    patt = Chem.MolFromSmarts("[!$(*#*)&!D1]-&!@[!$(*#*)&!D1]")
+    out: list[tuple[int, int, int, int]] = []
+    for j, k in mol.GetSubstructMatches(patt):
+        i = next(
+            (
+                n.GetIdx()
+                for n in mol.GetAtomWithIdx(j).GetNeighbors()
+                if n.GetIdx() != k and n.GetAtomicNum() != 1
+            ),
+            None,
+        )
+        l = next(
+            (
+                n.GetIdx()
+                for n in mol.GetAtomWithIdx(k).GetNeighbors()
+                if n.GetIdx() != j and n.GetAtomicNum() != 1
+            ),
+            None,
+        )
+        if i is None or l is None:
+            continue
+        out.append((i, j, k, l))
+        out.append((l, k, j, i))
+    return out
+
+
+def _score_under_fixed_axes(
+    mol: Chem.Mol,
+    axes: np.ndarray,
+    halo_radius: float,
+    is_hetero: np.ndarray | None,
+) -> float:
+    """``min_pairwise_distance`` of heavy atoms projected onto a fixed lab frame."""
+    heavy = heavy_atom_coords(mol)
+    proj = project(heavy, axes)[:, :2]
+    mask: np.ndarray | None = None
+    if halo_radius > 0:
+        mask = np.zeros(proj.shape[0], dtype=bool)
+        if is_hetero is not None:
+            mask |= is_hetero
+        mask |= linear_carbon_mask(mol, proj)
+    return min_pairwise_distance(proj, halo_mask=mask, halo_radius=halo_radius)
+
+
+def refine_dihedrals_for_view(
+    mol: Chem.Mol,
+    axes: np.ndarray,
+    *,
+    halo_radius: float = 0.0,
+    is_hetero: np.ndarray | None = None,
+    n_iterations: int = 10,
+    probe_delta_deg: float | None = None,
+    n_scan_steps: int = 60,
+    impact_epsilon: float = 1e-4,
+    seed: int = 22,
+    verbose: bool = True,
+) -> float:
+    """Mutate ``mol``'s conformer in place to improve the min-2D-distance score
+    under a fixed ``axes`` lab frame, by rotating non-terminal, non-ring single
+    bonds. Returns the final score.
+
+    Each of the ``n_iterations`` rounds: probes every rotatable bond by
+    +/- ``probe_delta_deg``, tags those whose score change exceeds
+    ``impact_epsilon``, picks one tagged bond uniformly at random, then scans
+    its dihedral over 360 degrees in ``n_scan_steps`` steps and sets it to the
+    angle that maximizes the score. Stops early only if no bond is impactful.
+    """
+    dihedrals = find_rotatable_dihedrals(mol)
+    if not dihedrals:
+        return _score_under_fixed_axes(mol, axes, halo_radius, is_hetero)
+
+    # By default align the probe step to the scan resolution: a bond is then
+    # "impactful" iff the next-best scan step would improve the score.
+    if probe_delta_deg is None:
+        probe_delta_deg = 360.0 / n_scan_steps
+
+    rng = np.random.default_rng(seed)
+    conf = mol.GetConformer()
+    score = _score_under_fixed_axes(mol, axes, halo_radius, is_hetero)
+    if verbose:
+        print(
+            f"  starting rotatable bonds scan: {len(dihedrals)} candidate "
+            f"dihedrals (each bond counted twice for the two rotation sides), "
+            f"start score={score:.4f}, up to {n_iterations} round(s)"
+        )
+
+    for it in range(n_iterations):
+        # Shuffle and probe lazily: the first impactful dihedral is uniformly
+        # sampled from the impactful set (same distribution as picking randomly
+        # after a full probe), but we stop probing as soon as we find one.
+        order = rng.permutation(len(dihedrals))
+        picked: tuple[int, int, int, int] | None = None
+        n_probed = 0
+        for idx in order:
+            dih = dihedrals[int(idx)]
+            n_probed += 1
+            a0 = rdMolTransforms.GetDihedralDeg(conf, *dih)
+            rdMolTransforms.SetDihedralDeg(conf, *dih, a0 + probe_delta_deg)
+            s_plus = _score_under_fixed_axes(mol, axes, halo_radius, is_hetero)
+            rdMolTransforms.SetDihedralDeg(conf, *dih, a0 - probe_delta_deg)
+            s_minus = _score_under_fixed_axes(mol, axes, halo_radius, is_hetero)
+            rdMolTransforms.SetDihedralDeg(conf, *dih, a0)
+            if (s_plus - score) > impact_epsilon or (s_minus - score) > impact_epsilon:
+                picked = dih
+                break
+
+        if picked is None:
+            if verbose:
+                print(f"  round {it + 1}: no impactful bond, stopping")
+            break
+
+        a0 = rdMolTransforms.GetDihedralDeg(conf, *picked)
+        best_a, best_s = a0, score
+        for step in range(n_scan_steps):
+            a = a0 + 360.0 * step / n_scan_steps
+            rdMolTransforms.SetDihedralDeg(conf, *picked, a)
+            s = _score_under_fixed_axes(mol, axes, halo_radius, is_hetero)
+            if s > best_s:
+                best_s, best_a = s, a
+        rdMolTransforms.SetDihedralDeg(conf, *picked, best_a)
+        if verbose:
+            print(
+                f"  round {it + 1}/{n_iterations}: bond {picked[1]}-{picked[2]} "
+                f"angle {a0:.1f} -> {best_a:.1f}, "
+                f"score {score:.4f} -> {best_s:.4f} "
+                f"(probed {n_probed}/{len(dihedrals)})"
+            )
+        score = best_s
+    return score
 
 
 def best_view(

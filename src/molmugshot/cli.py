@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
 
@@ -36,6 +37,8 @@ from molmugshot.principal_view import (
     heavy_atom_coords,
     heavy_atom_is_hetero,
     principal_axes,
+    refine_dihedrals_for_view,
+    terminal_methyl_mask,
     top_n_views,
 )
 
@@ -107,6 +110,33 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--seed", type=int, default=22, help="RNG seed")
 
     p.add_argument(
+        "--refine-min-distance-threshold",
+        type=float,
+        default=0.2,
+        help=(
+            "If the best view's min 2D distance is below this, refine the "
+            "geometry by rotating non-terminal single bonds (default: 0.2). "
+            "Set to 0 to disable."
+        ),
+    )
+    p.add_argument(
+        "--max-dihedral-refinements",
+        type=int,
+        default=50,
+        help=(
+            "Max rounds of dihedral refinement when below the threshold "
+            "(default: 50)."
+        ),
+    )
+    p.add_argument(
+        "--methyl-labels",
+        action="store_true",
+        help=(
+            "Render terminal CH3 groups as 'Me' labels, and treat them as "
+            "label-bearing atoms for halo/view-search spacing."
+        ),
+    )
+    p.add_argument(
         "--frame-only",
         action="store_true",
         help=(
@@ -134,6 +164,8 @@ def _render_all(args: argparse.Namespace):
 
     heavy = heavy_atom_coords(mol_3d)
     is_hetero = heavy_atom_is_hetero(mol_3d)
+    if args.methyl_labels:
+        is_hetero = is_hetero | terminal_methyl_mask(mol_3d)
     axes, moments = principal_axes(heavy)
     views = top_n_views(
         heavy,
@@ -156,9 +188,35 @@ def _render_all(args: argparse.Namespace):
             f"min 2D dist={v.min_distance:.3f}"
         )
 
-    def _render(v):
+    threshold = args.refine_min_distance_threshold
+    # One refined mol copy per view (views share axes only if `min_separation_deg`
+    # didn't deduplicate them, which it does by default). Each view's refinement
+    # is independent because bond rotations are evaluated against that view's
+    # frozen lab frame.
+    mols_per_view: list[Chem.Mol] = []
+    for k, v in enumerate(views):
+        if threshold > 0 and v.min_distance < threshold:
+            print(
+                f"view {k} min 2D dist {v.min_distance:.3f} < "
+                f"{threshold:.3f}; refining bond rotations under its frame..."
+            )
+            mol_view = Chem.Mol(mol_3d)
+            new_score = refine_dihedrals_for_view(
+                mol_view,
+                v.axes,
+                halo_radius=_HALO_RADIUS,
+                is_hetero=is_hetero,
+                n_iterations=args.max_dihedral_refinements,
+                seed=args.seed,
+            )
+            views[k] = replace(v, min_distance=new_score)
+            mols_per_view.append(mol_view)
+        else:
+            mols_per_view.append(mol_3d)
+
+    def _render(mol_for_view, v):
         return render_view(
-            mol_3d,
+            mol_for_view,
             v,
             max_thickness_zoom=_MAX_THICKNESS_ZOOM,
             min_thickness_zoom=_MIN_THICKNESS_ZOOM,
@@ -167,10 +225,13 @@ def _render_all(args: argparse.Namespace):
             additional_atom_label_padding=_LABEL_PADDING,
             dpi=_DPI,
             frame_only=args.frame_only,
+            methyl_labels=args.methyl_labels,
         )
 
-    rendered = [_render(v) for v in views]
-    mirrored = [_render(mirrored_view(v)) for v in views]
+    rendered = [_render(m, v) for m, v in zip(mols_per_view, views, strict=True)]
+    mirrored = [
+        _render(m, mirrored_view(v)) for m, v in zip(mols_per_view, views, strict=True)
+    ]
     return mol_3d, views, rendered, mirrored
 
 
