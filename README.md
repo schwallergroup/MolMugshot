@@ -4,19 +4,41 @@
 Pick a good 2D depiction of a molecule by looking at it in 3D first.
 
 <p align="center">
-  <img src="data/renders/npatlas_09.png" height="130" alt="NPAtlas 9th smallest bridged "/>
-  <img src="data/renders/npatlas_19.png" height="130" alt="NPAtlas 19th smallest bridged"/>
-  <img src="data/renders/npatlas_20.png" height="130" alt="NPAtlas 20th smallest bridged"/>
-  <img src="data/renders/npatlas_48.png" height="130" alt="NPAtlas 48th smallest bridged"/>
+<table align="center">
+  <tr>
+    <td align="center"><img src="data/renders/npatlas_09.png" height="130" alt="NPAtlas 9th smallest bridged"/></td>
+    <td align="center"><img src="data/renders/npatlas_19.png" height="130" alt="NPAtlas 19th smallest bridged"/></td>
+    <td align="center"><img src="data/renders/npatlas_20.png" height="130" alt="NPAtlas 20th smallest bridged"/></td>
+    <td align="center"><img src="data/renders/npatlas_48.png" height="130" alt="NPAtlas 48th smallest bridged"/></td>
+  </tr>
+  <tr>
+    <td align="center"><sub><a href="https://www.npatlas.org/explore/compounds/NPA031278">NPA031278</a></sub></td>
+    <td align="center"><sub><a href="https://www.npatlas.org/explore/compounds/NPA013270">NPA013270</a></sub></td>
+    <td align="center"><sub><a href="https://www.npatlas.org/explore/compounds/NPA006827">NPA006827</a></sub></td>
+    <td align="center"><sub><a href="https://www.npatlas.org/explore/compounds/NPA031401">NPA031401</a></sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="data/misc/cubane.png" height="130" alt="Cubane"/></td>
+    <td align="center"><img src="data/misc/adamantane.png" height="130" alt="Adamantane"/></td>
+    <td align="center"><img src="data/misc/fullerene.png" height="130" alt="Fullerene (C60)"/></td>
+    <td align="center"><img src="data/misc/12-helicene.png" height="130" alt="[12]-helicene"/></td>
+  </tr>
+  <tr>
+    <td align="center"><sub><a href="https://pubchem.ncbi.nlm.nih.gov/compound/Cubane">Cubane</a></sub></td>
+    <td align="center"><sub><a href="https://pubchem.ncbi.nlm.nih.gov/compound/Adamantane">Adamantane</a></sub></td>
+    <td align="center"><sub><a href="https://pubchem.ncbi.nlm.nih.gov/compound/Fullerenes">Fullerene</a> (C<sub>60</sub>)</sub></td>
+    <td align="center"><sub><a href="https://en.wikipedia.org/wiki/Helicene">[12]-helicene</a></sub></td>
+  </tr>
+</table>
 </p>
 
 <p align="center"><sub>Four bridged natural products from <a href="https://www.npatlas.org/">NPAtlas</a>, rendered straight from SMILES.</sub></p>
 
 <p align="center">
-  <a href="data/animation.mp4"><img src="data/animation_thumb.png" width="320" alt="Click to play spiral-search animation"/></a>
+  <video src="https://github.com/schwallergroup/MolMugshot/raw/main/data/molmugshot.mp4" width="480" controls muted playsinline></video>
 </p>
 
-<p align="center"><sub>Click to play: the fibonacci search in action — candidate views are scored by minimum 2D heavy-atom distance; the green ghost marks the best frame.</sub></p>
+<p align="center"><sub>Created using <a href="https://github.com/3b1b/manim">manim</a></sub></p>
 
 ## Why
 
