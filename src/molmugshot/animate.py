@@ -76,17 +76,24 @@ def animate_spiral(
     frames = list(
         view_axes(axes, max_tilt_deg, n_spiral_samples, method=method, n_turns=n_turns)
     )
-    # Reorder Fibonacci samples for a smooth visualization: greedy nearest
-    # neighbor on r3 directions, starting from the untilted frame (index 0).
-    # The spiral is already smooth by construction, so leave it alone.
+    # Reorder Fibonacci samples for a smooth visualization. Greedy nearest
+    # neighbor on r3 directions seeds an open Hamiltonian path starting at the
+    # untilted frame (index 0); 2-opt then removes the long "leftover" jumps
+    # greedy leaves near the tail. The spiral method is already smooth by
+    # construction, so leave it alone.
     if method == "fibonacci" and len(frames) > 2:
         r3s = np.stack([f[2] for f in frames])
         n = len(frames)
+        # Start at the outer rim (most-tilted sample, farthest from the pole
+        # at index 0). The path then spirals inward, which follows the
+        # Fibonacci lattice's natural structure and avoids the arbitrary
+        # initial direction greedy has to commit to when starting at the pole.
+        start = int(np.argmin(r3s @ r3s[0]))
         remaining = np.ones(n, dtype=bool)
         order = np.empty(n, dtype=int)
-        order[0] = 0
-        remaining[0] = False
-        current = r3s[0]
+        order[0] = start
+        remaining[start] = False
+        current = r3s[start]
         for step in range(1, n):
             # Cosine distance is monotonic in angular distance on the unit sphere.
             sims = r3s @ current
@@ -95,6 +102,98 @@ def animate_spiral(
             order[step] = j
             remaining[j] = False
             current = r3s[j]
+
+        # 2-opt + Or-opt polish on the open path. Angular distance via
+        # arccos(clip(dot)). Position 0 is pinned; moves only touch positions
+        # >= 1. We alternate the two until neither improves: 2-opt fixes edge
+        # crossings, Or-opt relocates 1-3 node chains stuck in the wrong
+        # place (something 2-opt can't do).
+        dots = np.clip(r3s @ r3s.T, -1.0, 1.0)
+        dist = np.arccos(dots)
+
+        def two_opt_pass(order: np.ndarray) -> bool:
+            improved = False
+            for i in range(1, n - 2):
+                a, b = order[i - 1], order[i]
+                d_ab = dist[a, b]
+                cs = order[i + 1 : n - 1]
+                ds = order[i + 2 : n]
+                delta = (dist[a, cs] + dist[b, ds]) - (d_ab + dist[cs, ds])
+                k = int(np.argmin(delta))
+                if delta[k] < -1e-12:
+                    j = i + 1 + k
+                    order[i : j + 1] = order[i : j + 1][::-1]
+                    improved = True
+            return improved
+
+        def or_opt_pass(order: np.ndarray) -> tuple[np.ndarray, bool]:
+            # For segment lengths 1, 2, 3: try lifting each segment out and
+            # reinserting it elsewhere (forward or reversed). Position 0 is
+            # never part of a moved segment.
+            improved_any = False
+            for seg_len in (1, 2, 3):
+                i = 1
+                while i + seg_len <= n:
+                    seg = order[i : i + seg_len]
+                    head, tail = seg[0], seg[-1]
+                    prev_node = order[i - 1]
+                    if i + seg_len < n:
+                        next_node = order[i + seg_len]
+                        removal_gain = (
+                            dist[prev_node, head]
+                            + dist[tail, next_node]
+                            - dist[prev_node, next_node]
+                        )
+                    else:
+                        removal_gain = dist[prev_node, head]
+
+                    without = np.concatenate([order[:i], order[i + seg_len :]])
+                    m = n - seg_len  # = len(without)
+                    # Insert after position k in `without`, for k in [0, m-1].
+                    # k = i-1 reproduces the current placement; forbid it.
+                    a_arr = without
+                    d_a_head = dist[head, a_arr]
+                    d_a_tail = dist[tail, a_arr]  # reversed segment: first=tail
+                    d_tail_b = np.zeros(m)
+                    d_head_b = np.zeros(m)
+                    d_ab = np.zeros(m)
+                    if m > 1:
+                        b_arr = without[1:]
+                        d_tail_b[:-1] = dist[tail, b_arr]
+                        d_head_b[:-1] = dist[head, b_arr]
+                        d_ab[:-1] = dist[a_arr[:-1], b_arr]
+                    insert_fwd = d_a_head + d_tail_b - d_ab
+                    insert_rev = d_a_tail + d_head_b - d_ab
+                    forbid = i - 1
+                    if 0 <= forbid < m:
+                        insert_fwd[forbid] = np.inf
+                        insert_rev[forbid] = np.inf
+
+                    k_fwd = int(np.argmin(insert_fwd))
+                    k_rev = int(np.argmin(insert_rev))
+                    if insert_fwd[k_fwd] <= insert_rev[k_rev]:
+                        best_cost, best_k, reverse = insert_fwd[k_fwd], k_fwd, False
+                    else:
+                        best_cost, best_k, reverse = insert_rev[k_rev], k_rev, True
+
+                    if best_cost - removal_gain < -1e-12:
+                        new_seg = seg[::-1] if reverse else seg
+                        order = np.concatenate(
+                            [without[: best_k + 1], new_seg, without[best_k + 1 :]]
+                        )
+                        improved_any = True
+                        # Don't advance i: the segment at position i is now different.
+                    else:
+                        i += 1
+            return order, improved_any
+
+        while True:
+            changed = False
+            while two_opt_pass(order):
+                changed = True
+            order, or_changed = or_opt_pass(order)
+            if not (changed or or_changed):
+                break
         frames = [frames[i] for i in order]
     projections = [project(heavy, f)[:, :2] for f in frames]
     # Per-frame linear-carbon masks (depend on the 2D projection).
