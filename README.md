@@ -1,7 +1,9 @@
 # molmugshot
 
 ### *Catch every molecule from its best angle.*
-Pick a good 2D depiction of a molecule by looking at it in 3D first.
+
+https://github.com/user-attachments/assets/2a226e56-5d25-43c7-98e1-3410b0087278
+<p align="center"><sub>Created using <a href="https://github.com/3b1b/manim">manim</a></sub></p>
 
 <p align="center">
 <table align="center">
@@ -33,8 +35,6 @@ Pick a good 2D depiction of a molecule by looking at it in 3D first.
 </p>
 <p align="center"><sub>Four bridged natural products from <a href="https://www.npatlas.org/">NPAtlas</a> and other visually appealing 3D molecules, rendered straight from SMILES.</sub></p>
 
-https://github.com/user-attachments/assets/2a226e56-5d25-43c7-98e1-3410b0087278
-<p align="center"><sub>Created using <a href="https://github.com/3b1b/manim">manim</a></sub></p>
 
 ## Why
 
