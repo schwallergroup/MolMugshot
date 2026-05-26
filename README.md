@@ -1,9 +1,7 @@
-# molmugshot
-
-### *Catch every molecule from its best angle.*
-
 https://github.com/user-attachments/assets/2a226e56-5d25-43c7-98e1-3410b0087278
 <p align="center"><sub>Created using <a href="https://github.com/3b1b/manim">manim</a></sub></p>
+
+## Examples
 
 <p align="center">
 <table align="center">
