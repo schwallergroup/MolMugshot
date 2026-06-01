@@ -32,7 +32,7 @@ def embed_3d(
     n_confs: int = 3,
     n_retry_seeds: int = 4,
 ) -> Chem.Mol:
-    """Return a copy of ``mol`` with a single optimized 3D conformer.
+    """Return a copy of ``mol`` with one or more optimized 3D conformers.
 
     Strategy:
     1. Try ``EmbedMultipleConfs`` with ``n_confs`` candidates (one
@@ -41,6 +41,11 @@ def embed_3d(
        ``n_retry_seeds`` times with progressively relaxed parameters
        (``useRandomCoords``, ``useSmallRingTorsions``, looser bounds).
     3. If everything fails, raise ``RuntimeError``.
+
+    All conformers that survive the embedding step are kept and individually
+    minimized; callers that only need one can use ``mol.GetConformer()``
+    without an id (returns the first one). Downstream code can iterate over
+    ``mol.GetConformers()`` to access alternates.
 
     Hydrogens are added before embedding (needed for sensible geometry)
     and kept on the returned molecule.
@@ -108,18 +113,14 @@ def embed_3d(
             f"and {n_retry_seeds} retries with relaxed parameters"
         )
 
-    # Drop all but the first conformer so downstream code sees a single one.
-    keep_id = conf_ids[0]
-    for cid in [c.GetId() for c in mol_h.GetConformers()]:
-        if cid != keep_id:
-            mol_h.RemoveConformer(cid)
-
     ff = force_field.upper()
     if ff.startswith("MMFF"):
         variant = "MMFF94s" if "S" in ff else "MMFF94"
-        AllChem.MMFFOptimizeMolecule(mol_h, mmffVariant=variant, maxIters=max_iters)
+        AllChem.MMFFOptimizeMoleculeConfs(
+            mol_h, mmffVariant=variant, maxIters=max_iters
+        )
     elif ff == "UFF":
-        AllChem.UFFOptimizeMolecule(mol_h, maxIters=max_iters)
+        AllChem.UFFOptimizeMoleculeConfs(mol_h, maxIters=max_iters)
     else:
         raise ValueError(f"Unknown force field: {force_field!r}")
     return mol_h

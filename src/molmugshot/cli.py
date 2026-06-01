@@ -33,6 +33,7 @@ from rdkit import Chem
 
 from molmugshot.draw_acs_rdkit import build_grid, mirrored_view, render_view
 from molmugshot.principal_view import (
+    ViewResult,
     embed_3d,
     heavy_atom_coords,
     heavy_atom_is_hetero,
@@ -153,20 +154,29 @@ def _build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def _render_all(args: argparse.Namespace):
-    mol = Chem.MolFromSmiles(args.smiles)
-    if mol is None:
-        print(f"error: invalid SMILES: {args.smiles!r}", file=sys.stderr)
-        sys.exit(2)
+def _single_conformer_mol(mol_multi: Chem.Mol, conf_id: int) -> Chem.Mol:
+    """Return a copy of ``mol_multi`` holding only the conformer with id
+    ``conf_id`` (and that conformer renumbered to id 0 so downstream code that
+    calls ``GetConformer()`` without an id keeps working)."""
+    out = Chem.Mol(mol_multi)
+    for c in list(out.GetConformers()):
+        if c.GetId() != conf_id:
+            out.RemoveConformer(c.GetId())
+    out.GetConformer(conf_id).SetId(0)
+    return out
 
-    np.random.seed(args.seed)
-    mol_3d = embed_3d(mol, seed=args.seed, force_field=_FORCE_FIELD)
 
-    heavy = heavy_atom_coords(mol_3d)
-    is_hetero = heavy_atom_is_hetero(mol_3d)
-    if args.methyl_labels:
-        is_hetero = is_hetero | terminal_methyl_mask(mol_3d)
-    axes, moments = principal_axes(heavy)
+def _pipeline_for_conformer(
+    mol_conf: Chem.Mol, args: argparse.Namespace, is_hetero: np.ndarray
+) -> tuple[list[ViewResult], list[Chem.Mol]]:
+    """Run view search + per-view dihedral refinement on a single-conformer mol.
+
+    Returns the top-N views (with refinement-updated ``min_distance``) and a
+    parallel list of mols whose geometry was used to score each view (a fresh
+    refined copy when refinement ran, otherwise ``mol_conf`` itself).
+    """
+    heavy = heavy_atom_coords(mol_conf)
+    axes, _ = principal_axes(heavy)
     views = top_n_views(
         heavy,
         axes,
@@ -176,31 +186,20 @@ def _render_all(args: argparse.Namespace):
         n_turns=_N_TURNS,
         is_hetero=is_hetero,
         halo_radius=_HALO_RADIUS,
-        mol=mol_3d,
+        mol=mol_conf,
         method=args.method,
         min_separation_deg=args.min_separation_deg,
     )
-    print(f"principal moments I1<I2<I3: {moments}")
-    for k, v in enumerate(views):
-        print(
-            f"  view {k}: tilt={v.tilt_deg:.2f}, "
-            f"in-plane={v.inplane_angle_deg:.2f}, "
-            f"min 2D dist={v.min_distance:.3f}"
-        )
 
     threshold = args.refine_min_distance_threshold
-    # One refined mol copy per view (views share axes only if `min_separation_deg`
-    # didn't deduplicate them, which it does by default). Each view's refinement
-    # is independent because bond rotations are evaluated against that view's
-    # frozen lab frame.
     mols_per_view: list[Chem.Mol] = []
     for k, v in enumerate(views):
         if threshold > 0 and v.min_distance < threshold:
             print(
-                f"view {k} min 2D dist {v.min_distance:.3f} < "
+                f"  view {k} min 2D dist {v.min_distance:.3f} < "
                 f"{threshold:.3f}; refining bond rotations under its frame..."
             )
-            mol_view = Chem.Mol(mol_3d)
+            mol_view = Chem.Mol(mol_conf)
             new_score = refine_dihedrals_for_view(
                 mol_view,
                 v.axes,
@@ -212,7 +211,54 @@ def _render_all(args: argparse.Namespace):
             views[k] = replace(v, min_distance=new_score)
             mols_per_view.append(mol_view)
         else:
-            mols_per_view.append(mol_3d)
+            mols_per_view.append(mol_conf)
+    return views, mols_per_view
+
+
+def _render_all(args: argparse.Namespace):
+    mol = Chem.MolFromSmiles(args.smiles)
+    if mol is None:
+        print(f"error: invalid SMILES: {args.smiles!r}", file=sys.stderr)
+        sys.exit(2)
+
+    np.random.seed(args.seed)
+    mol_3d_multi = embed_3d(mol, seed=args.seed, force_field=_FORCE_FIELD)
+    conf_ids = [c.GetId() for c in mol_3d_multi.GetConformers()]
+
+    is_hetero = heavy_atom_is_hetero(mol_3d_multi)
+    if args.methyl_labels:
+        is_hetero = is_hetero | terminal_methyl_mask(mol_3d_multi)
+
+    threshold = args.refine_min_distance_threshold
+
+    def _run(ci: int) -> tuple[list[ViewResult], list[Chem.Mol], Chem.Mol]:
+        m = _single_conformer_mol(mol_3d_multi, conf_ids[ci])
+        _, moments = principal_axes(heavy_atom_coords(m))
+        print(f"conformer {ci}: principal moments I1<I2<I3: {moments}")
+        v, mpv = _pipeline_for_conformer(m, args, is_hetero)
+        for k, vk in enumerate(v):
+            print(
+                f"  view {k}: tilt={vk.tilt_deg:.2f}, "
+                f"in-plane={vk.inplane_angle_deg:.2f}, "
+                f"min 2D dist={vk.min_distance:.3f}"
+            )
+        return v, mpv, m
+
+    views, mols_per_view, _ = _run(0)
+    best_score = views[0].min_distance
+
+    if threshold > 0 and best_score < threshold and len(conf_ids) > 1:
+        print(
+            f"conformer 0 best view {best_score:.3f} still < threshold "
+            f"{threshold:.3f}; trying {len(conf_ids) - 1} remaining conformer(s)..."
+        )
+        for ci in range(1, len(conf_ids)):
+            v_ci, mpv_ci, _ = _run(ci)
+            if v_ci[0].min_distance > best_score:
+                best_score = v_ci[0].min_distance
+                views, mols_per_view = v_ci, mpv_ci
+                print(f"  -> conformer {ci} is the new best ({best_score:.3f})")
+        print(f"selected best conformer with view-0 score {best_score:.3f}")
 
     def _render(mol_for_view, v):
         return render_view(
@@ -232,7 +278,7 @@ def _render_all(args: argparse.Namespace):
     mirrored = [
         _render(m, mirrored_view(v)) for m, v in zip(mols_per_view, views, strict=True)
     ]
-    return mol_3d, views, rendered, mirrored
+    return mol_3d_multi, views, rendered, mirrored
 
 
 def _save(args: argparse.Namespace, rendered, mirrored) -> None:
