@@ -3,9 +3,12 @@
 Left pane: the heavy-atom ball-and-stick skeleton projected onto the current
 view frame, rendered like ``animate.py``'s top panel -- black bonds, atom
 dots, halos (yellow for heteroatoms, red for carbons drawn linear) and the
-live minimum-pairwise-distance score in the corner. Drag with the left mouse
-button to rotate the frame (trackball: horizontal drag spins about the
-screen-vertical axis, vertical drag about the screen-horizontal axis).
+live minimum-pairwise-distance score in the corner. Drag the background with
+the left mouse button to rotate the frame (trackball: horizontal drag spins
+about the screen-vertical axis, vertical drag about the screen-horizontal
+axis). Drag an atom to move it within the screen plane (perpendicular to the
+view direction, depth held fixed); a "Reset to conformer" button restores the
+original geometry.
 
 Right pane: the ACS semi-3D drawing (``draw_acs_rdkit.render_view``) of that
 exact angle, with depth-cued bonds. RDKit -> SVG -> PNG is too slow to run on
@@ -83,6 +86,7 @@ def launch_interactive(
     import matplotlib.pyplot as plt
     from matplotlib.lines import Line2D
     from matplotlib.patches import Circle
+    from matplotlib.widgets import Button
 
     render_kwargs = render_kwargs or {}
 
@@ -90,13 +94,23 @@ def launch_interactive(
     heavy_bonds = _heavy_bonds(mol_3d)
     n_heavy = len(heavy)
 
+    # Heavy-atom k <-> original atom index, so an atom dragged in the left pane
+    # can also be written back to mol_3d's conformer (which the right pane
+    # renders). Snapshot the starting geometry for the reset button.
+    heavy_indices = [a.GetIdx() for a in mol_3d.GetAtoms() if a.GetAtomicNum() != 1]
+    conf = mol_3d.GetConformer()
+    heavy_original = heavy.copy()
+    orig_conf = np.array(
+        [list(conf.GetAtomPosition(i)) for i in range(mol_3d.GetNumAtoms())]
+    )
+
     # Fixed, symmetric limits sized to the molecule's radius so the skeleton
     # never clips and the frame doesn't jitter while rotating.
     centered = heavy - heavy.mean(axis=0)
     r_max = float(np.linalg.norm(centered, axis=1).max())
     lim = r_max * 1.15
 
-    state = {"axes": frame0.copy(), "drag": None}
+    state = {"axes": frame0.copy(), "drag": None, "drag_atom": None}
 
     fig, (ax_mol, ax_draw) = plt.subplots(1, 2, figsize=(12, 6))
     if fig.canvas.manager is not None:
@@ -108,7 +122,7 @@ def launch_interactive(
     ax_mol.set_ylim(-lim, lim)
     ax_mol.set_xticks([])
     ax_mol.set_yticks([])
-    ax_mol.set_title("drag to rotate")
+    ax_mol.set_title("drag background to rotate · drag an atom to move it")
 
     bond_lines = [
         ax_mol.plot([], [], "-", color="black", lw=1.5, zorder=4)[0]
@@ -227,10 +241,41 @@ def launch_interactive(
         fig.canvas.draw_idle()
 
     def on_press(event):
-        if event.inaxes is ax_mol and event.button == 1:
+        if event.inaxes is not ax_mol or event.button != 1 or event.xdata is None:
+            return
+        # If the press lands on an atom, drag that atom; otherwise rotate.
+        proj = project(heavy, state["axes"])[:, :2]
+        dists = np.hypot(proj[:, 0] - event.xdata, proj[:, 1] - event.ydata)
+        nearest = int(np.argmin(dists))
+        if dists[nearest] <= halo_radius:
+            state["drag_atom"] = nearest
+        else:
             state["drag"] = (event.x, event.y)
 
     def on_motion(event):
+        if state["drag_atom"] is not None:
+            if event.xdata is None or event.ydata is None:
+                return
+            k = state["drag_atom"]
+            axes = state["axes"]
+            # Move the atom within the screen plane (r1, r2) to follow the
+            # cursor, leaving its depth (r3) untouched. project() re-centers on
+            # the heavy centroid, so moving one of n atoms shifts that centroid
+            # by 1/n of the move; scale by n/(n-1) to cancel it and keep the
+            # atom exactly under the cursor. The same world-space shift is
+            # written to mol_3d's conformer so the right pane matches.
+            cur = project(heavy, axes)[k, :2]
+            scale = n_heavy / (n_heavy - 1) if n_heavy > 1 else 1.0
+            ds_x = (event.xdata - cur[0]) * scale
+            ds_y = (event.ydata - cur[1]) * scale
+            delta = ds_x * axes[0] + ds_y * axes[1]
+            heavy[k] += delta
+            p = conf.GetAtomPosition(heavy_indices[k])
+            conf.SetAtomPosition(
+                heavy_indices[k], (p.x + delta[0], p.y + delta[1], p.z + delta[2])
+            )
+            update_left()
+            return
         if state["drag"] is None or event.x is None or event.y is None:
             return
         x0, y0 = state["drag"]
@@ -247,15 +292,28 @@ def launch_interactive(
         update_left()
 
     def on_release(event):
-        if state["drag"] is not None:
+        if state["drag"] is not None or state["drag_atom"] is not None:
             state["drag"] = None
+            state["drag_atom"] = None
             update_right()
+
+    def on_reset(_event):
+        heavy[:] = heavy_original
+        for i in range(mol_3d.GetNumAtoms()):
+            conf.SetAtomPosition(i, tuple(orig_conf[i]))
+        update_left()
+        update_right()
 
     fig.canvas.mpl_connect("button_press_event", on_press)
     fig.canvas.mpl_connect("motion_notify_event", on_motion)
     fig.canvas.mpl_connect("button_release_event", on_release)
 
-    fig.tight_layout()
+    fig.tight_layout(rect=(0, 0.07, 1, 1))
+    ax_reset = fig.add_axes((0.02, 0.015, 0.2, 0.045))
+    reset_button = Button(ax_reset, "Reset to conformer")
+    reset_button.on_clicked(on_reset)
+    state["reset_button"] = reset_button  # keep a ref so it stays responsive
+
     update_left()
     update_right()
     plt.show()
