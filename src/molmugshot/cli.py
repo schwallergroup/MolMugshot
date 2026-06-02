@@ -147,6 +147,15 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     p.add_argument(
+        "--no-map",
+        action="store_true",
+        help=(
+            "Ignore any atom map numbers in the SMILES: zero them out before "
+            "rendering so no atom-map coloring is applied. By default a mapped "
+            "molecule is drawn with its atoms colored by map number."
+        ),
+    )
+    p.add_argument(
         "--interactive",
         action="store_true",
         help=(
@@ -238,6 +247,10 @@ def _compute_views(
     if mol is None:
         print(f"error: invalid SMILES: {args.smiles!r}", file=sys.stderr)
         sys.exit(2)
+
+    if args.no_map:
+        for atom in mol.GetAtoms():
+            atom.SetAtomMapNum(0)
 
     np.random.seed(args.seed)
     mol_3d_multi = embed_3d(mol, seed=args.seed, force_field=_FORCE_FIELD)

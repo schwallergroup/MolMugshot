@@ -21,9 +21,32 @@ from PIL import Image
 from rdkit import Chem
 from rdkit.Chem import Draw
 
+from molmugshot.liac_color_palette import atom_map_color
 from molmugshot.principal_view import view_with_depth
 
+# Atom-map halo radius as a fraction of the rendered (SVG) bond length. Sizing
+# against the on-screen bond length keeps halos proportional to the drawn atoms
+# regardless of molecule size, which RDKit's coordinate-space highlightRadius
+# does not.
+_HALO_RADIUS_FRAC = 0.48
+# Same-map bond halos are the bond's own depth-cued width (base_width / depth)
+# scaled by this factor (so the halo grows with the same 1/depth resize that
+# fattens the bond), plus a small constant rim (a fraction of the SVG bond
+# length) that keeps thin far bonds visibly highlighted.
+_HALO_BOND_SCALE = 2.5
+_HALO_BOND_CONST_FRAC = 0.1
+
 _coord_re = re.compile(r"(-?\d+\.?\d*),(-?\d+\.?\d*)")
+
+
+_RGB = tuple[float, float, float]
+
+
+def _rgb_to_hex(rgb: _RGB) -> str:
+    """Convert an (r, g, b) tuple of floats in [0, 1] to a ``#rrggbb`` string."""
+    return "#{:02x}{:02x}{:02x}".format(*(round(c * 255) for c in rgb))
+
+
 _viewbox_re = re.compile(
     r"viewBox=['\"]([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)['\"]"
 )
@@ -35,6 +58,60 @@ _bond_path_re = re.compile(
 _joint_path_re = re.compile(
     r"<path\s+d='([^']+)'\s+" r"style='[^']*?stroke-width:([0-9.]+)px[^']*'\s*/>"
 )
+
+
+def _demote_to_single_bonds(mol: Chem.Mol) -> None:
+    """Demote every bond to single and clear aromaticity so the drawer renders a
+    skeletal frame (no parallel double-bond lines, no aromatic circles).
+    SetNoImplicit avoids ghost-H labels on atoms that become under-valent after
+    the demotion (e.g. aromatic C)."""
+    for bond in mol.GetBonds():
+        bond.SetBondType(Chem.BondType.SINGLE)
+        bond.SetIsAromatic(False)
+    for atom in mol.GetAtoms():
+        atom.SetIsAromatic(False)
+        atom.SetNoImplicit(True)
+
+
+def _apply_methyl_labels(mol: Chem.Mol) -> None:
+    """Render terminal CH3 carbons as 'Me' labels."""
+    for atom in mol.GetAtoms():
+        if (
+            atom.GetAtomicNum() == 6
+            and atom.GetDegree() == 1
+            and atom.GetTotalNumHs(includeNeighbors=True) == 3
+        ):
+            atom.SetProp("atomLabel", "Me")
+
+
+def _collect_atom_map_halos(
+    mol: Chem.Mol,
+) -> tuple[dict[int, _RGB], dict[tuple[int, int], _RGB]]:
+    """Read atom map numbers off ``mol`` and return the LIAC highlight colors.
+
+    Returns ``(atom_colors, bond_colors)``: atom_colors maps atom idx -> rgb,
+    and bond_colors maps (begin, end) -> rgb for bonds whose two atoms share a
+    map number. Also clears the map numbers so the drawer doesn't render them
+    as labels.
+    """
+    map_nums = [atom.GetAtomMapNum() for atom in mol.GetAtoms()]
+    atom_colors: dict[int, _RGB] = {}
+    bond_colors: dict[tuple[int, int], _RGB] = {}
+    if not any(n > 0 for n in map_nums):
+        return atom_colors, bond_colors
+    for atom in mol.GetAtoms():
+        color = atom_map_color(atom.GetAtomMapNum())
+        if color is not None:
+            atom_colors[atom.GetIdx()] = color
+        # Drop the map number so the drawer doesn't render it as a label.
+        atom.SetAtomMapNum(0)
+    for bond in mol.GetBonds():
+        a, b = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
+        if map_nums[a] > 0 and map_nums[a] == map_nums[b]:
+            color = atom_map_color(map_nums[a])
+            if color is not None:
+                bond_colors[(a, b)] = color
+    return atom_colors, bond_colors
 
 
 def render_view(
@@ -81,25 +158,10 @@ def render_view(
     Chem.RemoveStereochemistry(mol_2d)
 
     if frame_only:
-        # Demote every bond to a single bond and clear aromaticity so the
-        # drawer renders a skeletal frame (no parallel double-bond lines, no
-        # aromatic circles). SetNoImplicit avoids ghost-H labels on atoms
-        # that become under-valent after the demotion (e.g. aromatic C).
-        for bond in mol_2d.GetBonds():
-            bond.SetBondType(Chem.BondType.SINGLE)
-            bond.SetIsAromatic(False)
-        for atom in mol_2d.GetAtoms():
-            atom.SetIsAromatic(False)
-            atom.SetNoImplicit(True)
+        _demote_to_single_bonds(mol_2d)
 
     if methyl_labels:
-        for atom in mol_2d.GetAtoms():
-            if (
-                atom.GetAtomicNum() == 6
-                and atom.GetDegree() == 1
-                and atom.GetTotalNumHs(includeNeighbors=True) == 3
-            ):
-                atom.SetProp("atomLabel", "Me")
+        _apply_methyl_labels(mol_2d)
 
     mean_bond_length = Draw.rdMolDraw2D.MeanBondLength(mol_2d)
     sigma = noise_sigma_coeff * mean_bond_length
@@ -117,6 +179,14 @@ def render_view(
                 ),
             )
 
+    # Atom-map highlighting: if the molecule carries atom map numbers, draw a
+    # colored halo behind each mapped atom (and along bonds whose two atoms
+    # share a map number) instead of rendering the explicit, ugly map-number
+    # labels. The halos are injected as SVG post-processing further down so
+    # their radius can track the rendered atom scale, which RDKit's
+    # coordinate-space highlightRadius cannot.
+    atom_halo_colors, bond_halo_colors = _collect_atom_map_halos(mol_2d)
+
     draw_options = Draw.rdMolDraw2D.MolDrawOptions()
     Draw.rdMolDraw2D.SetACS1996Mode(draw_options, mean_bond_length)
     draw_options.additionalAtomLabelPadding = additional_atom_label_padding
@@ -133,6 +203,40 @@ def render_view(
         ]
     )
 
+    # Halo geometry, derived from the rendered (SVG) scale so it tracks the
+    # drawn atoms. Atom discs and same-map bond bands (the latter built inside
+    # bond_to_trapezoid, where depth-cued widths are known) are accumulated and
+    # injected beneath the skeleton after all bond post-processing.
+    has_map_halos = bool(atom_halo_colors or bond_halo_colors)
+    if has_map_halos and len(atom_svg_xy) >= 2:
+        d2 = np.sum((atom_svg_xy[:, None, :] - atom_svg_xy[None, :, :]) ** 2, axis=-1)
+        np.fill_diagonal(d2, np.inf)
+        svg_bond_len = float(np.median(np.sqrt(d2.min(axis=1))))
+    else:
+        svg_bond_len = 10.0
+    full_halo_r = _HALO_RADIUS_FRAC * svg_bond_len
+    halo_bond_const = _HALO_BOND_CONST_FRAC * svg_bond_len
+    # Base bond stroke width (constant in ACS mode); used to size bare-carbon
+    # discs by the same depth law as the bond halos.
+    base_bw_match = re.search(r"class='bond-[^']*'[^>]*?stroke-width:([0-9.]+)px", svg)
+    base_bond_w = float(base_bw_match.group(1)) if base_bw_match else 0.6
+    # Atoms RDKit drew a glyph for appear as a lone class='atom-N' (bond
+    # elements carry the 'bond-..' prefix); bare-vertex carbons have none.
+    labeled_atoms = {int(m) for m in re.findall(r"class='atom-(\d+)'", svg)}
+    bond_halo_lookup = {frozenset(k): v for k, v in bond_halo_colors.items()}
+    bond_halo_parts: list[str] = []
+
+    def halo_radius(idx: int) -> float:
+        # Labeled atoms (glyphs) get a fixed atom-scale disc; bare-vertex
+        # carbons instead match the depth-cued bond-halo half-width at that
+        # vertex, so the highlight flows as one continuous ribbon and the disc
+        # grows/shrinks with depth just like the bonds.
+        if idx in labeled_atoms:
+            return full_halo_r
+        return (
+            _HALO_BOND_SCALE * (0.5 * base_bond_w / heavy_depth[idx]) + halo_bond_const
+        )
+
     def bond_to_trapezoid(match: re.Match) -> str:
         bond_i, a_i, b_i, d_attr, stroke, base_w_s = match.groups()
         if "Z" in d_attr or "z" in d_attr:
@@ -146,9 +250,22 @@ def render_view(
         db = heavy_depth[int(b_i)]
         fill = stroke if stroke != "none" else "#000000"
 
+        halo_color = bond_halo_lookup.get(frozenset((int(a_i), int(b_i))))
+
         if len(points) > 2:
             depth_mid = 0.5 * (da + db)
             new_w = base_w / depth_mid
+            if halo_color is not None:
+                # Trace the same multi-segment line (double-bond inner line,
+                # aromatic) scaled up (plus the constant rim, applied to both
+                # sides) so the color peeks around it.
+                halo_w = _HALO_BOND_SCALE * new_w + 2 * halo_bond_const
+                hc = _rgb_to_hex(halo_color)
+                bond_halo_parts.append(
+                    f"<path d='{d_attr}' fill='none' stroke='{hc}' "
+                    f"stroke-width='{halo_w:.3f}' stroke-linecap='round' "
+                    f"stroke-linejoin='round' />"
+                )
             return re.sub(
                 r"stroke-width:[0-9.]+px",
                 f"stroke-width:{new_w:.3f}px",
@@ -169,6 +286,23 @@ def render_view(
         p3 = (x2 - nx * half_b, y2 - ny * half_b)
         p4 = (x1 - nx * half_a, y1 - ny * half_a)
         pts = " ".join(f"{px:.2f},{py:.2f}" for px, py in (p1, p2, p3, p4))
+        if halo_color is not None:
+            # Band half-width is the bond's own depth-cued half-width scaled up
+            # (so it grows by the same 1/depth resize factor that fattens the
+            # bond) plus a constant rim that keeps thin far bonds visible. The
+            # atom discs (drawn separately) round off the endpoints.
+            ha = _HALO_BOND_SCALE * half_a + halo_bond_const
+            hb = _HALO_BOND_SCALE * half_b + halo_bond_const
+            corners = (
+                (x1 + nx * ha, y1 + ny * ha),
+                (x2 + nx * hb, y2 + ny * hb),
+                (x2 - nx * hb, y2 - ny * hb),
+                (x1 - nx * ha, y1 - ny * ha),
+            )
+            hpts = " ".join(f"{px:.2f},{py:.2f}" for px, py in corners)
+            bond_halo_parts.append(
+                f"<polygon points='{hpts}' fill='{_rgb_to_hex(halo_color)}' />"
+            )
         return (
             f"<polygon class='bond-{bond_i} atom-{a_i} atom-{b_i}' "
             f"points='{pts}' fill='{fill}' stroke='none' />"
@@ -196,6 +330,22 @@ def render_view(
         )
 
     svg = _joint_path_re.sub(scale_joint, svg)
+
+    if has_map_halos:
+        # Bond bands first, then atom discs on top, all beneath the skeleton
+        # (inserted right after the white background rect).
+        atom_parts = [
+            f"<circle cx='{atom_svg_xy[idx][0]:.2f}' cy='{atom_svg_xy[idx][1]:.2f}' "
+            f"r='{halo_radius(idx):.2f}' fill='{_rgb_to_hex(color)}' />"
+            for idx, color in atom_halo_colors.items()
+        ]
+        halo_group = (
+            "<g class='atom-map-halos'>"
+            + "".join(bond_halo_parts)
+            + "".join(atom_parts)
+            + "</g>"
+        )
+        svg = svg.replace("</rect>", "</rect>" + halo_group, 1)
 
     if frame_only:
         vb = _viewbox_re.search(svg)
