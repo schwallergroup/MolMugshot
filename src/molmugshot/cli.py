@@ -47,6 +47,7 @@ from molmugshot.principal_view import (
 _FORCE_FIELD = "MMFF94s"
 _HALO_RADIUS = 0.5
 _DPI = 360
+_INTERACTIVE_DPI = 750
 _ANIM_FPS = 24
 _ANIM_DURATION_S = 34.0
 _ANIM_HOLD_BEST_S = 4.0
@@ -146,6 +147,16 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     p.add_argument(
+        "--interactive",
+        action="store_true",
+        help=(
+            "Open an interactive two-pane window: drag the ball-and-stick view "
+            "on the left to set the angle (halos + live score, as in the "
+            "animation); the ACS semi-3D drawing on the right redraws at that "
+            "exact angle on mouse release. Starts from the computed best view."
+        ),
+    )
+    p.add_argument(
         "--animation",
         type=Path,
         default=None,
@@ -215,7 +226,14 @@ def _pipeline_for_conformer(
     return views, mols_per_view
 
 
-def _render_all(args: argparse.Namespace):
+def _compute_views(
+    args: argparse.Namespace,
+) -> tuple[list[ViewResult], list[Chem.Mol], np.ndarray]:
+    """Embed the SMILES, run the view search (with per-view dihedral refinement
+    and, if needed, a best-conformer sweep) and return the top-N views, the
+    parallel list of mols whose geometry scored each view, and the heavy-atom
+    ``is_hetero`` mask. Shared by ``_render_all`` and the interactive viewer.
+    """
     mol = Chem.MolFromSmiles(args.smiles)
     if mol is None:
         print(f"error: invalid SMILES: {args.smiles!r}", file=sys.stderr)
@@ -260,6 +278,12 @@ def _render_all(args: argparse.Namespace):
                 print(f"  -> conformer {ci} is the new best ({best_score:.3f})")
         print(f"selected best conformer with view-0 score {best_score:.3f}")
 
+    return views, mols_per_view, is_hetero
+
+
+def _render_all(args: argparse.Namespace):
+    views, mols_per_view, _ = _compute_views(args)
+
     def _render(mol_for_view, v):
         return render_view(
             mol_for_view,
@@ -278,7 +302,7 @@ def _render_all(args: argparse.Namespace):
     mirrored = [
         _render(m, mirrored_view(v)) for m, v in zip(mols_per_view, views, strict=True)
     ]
-    return mol_3d_multi, views, rendered, mirrored
+    return rendered, mirrored
 
 
 def _save(args: argparse.Namespace, rendered, mirrored) -> None:
@@ -347,6 +371,29 @@ def _interactive_viewer(rendered, mirrored) -> None:
     plt.show()
 
 
+def _interactive_drag(args: argparse.Namespace) -> None:
+    from molmugshot.interactive import launch_interactive
+
+    views, mols_per_view, is_hetero = _compute_views(args)
+    render_kwargs = {
+        "max_thickness_zoom": _MAX_THICKNESS_ZOOM,
+        "min_thickness_zoom": _MIN_THICKNESS_ZOOM,
+        "noise_sigma_coeff": _NOISE_SIGMA_COEFF,
+        "random_seed": args.seed,
+        "additional_atom_label_padding": _LABEL_PADDING,
+        "dpi": _INTERACTIVE_DPI,
+        "frame_only": args.frame_only,
+        "methyl_labels": args.methyl_labels,
+    }
+    launch_interactive(
+        mols_per_view[0],
+        views[0].axes,
+        is_hetero,
+        halo_radius=_HALO_RADIUS,
+        render_kwargs=render_kwargs,
+    )
+
+
 def _maybe_animate(args: argparse.Namespace) -> None:
     if args.animation is None:
         return
@@ -371,7 +418,13 @@ def _maybe_animate(args: argparse.Namespace) -> None:
 
 def main(argv: list[str] | None = None) -> None:
     args = _build_parser().parse_args(argv)
-    _, _, rendered, mirrored = _render_all(args)
+
+    if args.interactive:
+        _interactive_drag(args)
+        _maybe_animate(args)
+        return
+
+    rendered, mirrored = _render_all(args)
 
     if args.output is not None:
         _save(args, rendered, mirrored)
