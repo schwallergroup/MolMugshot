@@ -28,6 +28,7 @@ from molmugshot.draw_acs_rdkit import render_view
 from molmugshot.principal_view import (
     ViewResult,
     _rodrigues,
+    closest_pair_push,
     heavy_atom_coords,
     linear_carbon_mask,
     min_pairwise_distance,
@@ -75,17 +76,19 @@ def launch_interactive(
     *,
     halo_radius: float = 0.5,
     render_kwargs: dict | None = None,
+    save_dpi: int = 360,
 ) -> None:
     """Open the interactive two-pane window for ``mol_3d`` starting at the view
     frame ``frame0`` (a (3, 3) array whose rows are r1, r2, r3).
 
     ``is_hetero`` is the per-heavy-atom hetero/label mask used for halos and
     the score; ``render_kwargs`` are forwarded verbatim to ``render_view`` for
-    the right pane.
+    the right pane. ``save_dpi`` is the resolution used by the "Save Mugshot"
+    button (independent of the higher live-preview dpi in ``render_kwargs``).
     """
     import matplotlib.pyplot as plt
     from matplotlib.lines import Line2D
-    from matplotlib.patches import Circle
+    from matplotlib.patches import Circle, FancyArrowPatch
     from matplotlib.widgets import Button
 
     render_kwargs = render_kwargs or {}
@@ -98,6 +101,14 @@ def launch_interactive(
     # can also be written back to mol_3d's conformer (which the right pane
     # renders). Snapshot the starting geometry for the reset button.
     heavy_indices = [a.GetIdx() for a in mol_3d.GetAtoms() if a.GetAtomicNum() != 1]
+    heavy_coord_count = [
+        sum(
+            1
+            for nb in mol_3d.GetAtomWithIdx(gi).GetNeighbors()
+            if nb.GetAtomicNum() != 1
+        )
+        for gi in heavy_indices
+    ]
     conf = mol_3d.GetConformer()
     heavy_original = heavy.copy()
     orig_conf = np.array(
@@ -109,6 +120,7 @@ def launch_interactive(
     centered = heavy - heavy.mean(axis=0)
     r_max = float(np.linalg.norm(centered, axis=1).max())
     lim = r_max * 1.15
+    grad_arrow_len = 0.18 * lim  # data-unit length of the gradient arrow(s)
 
     state = {"axes": frame0.copy(), "drag": None, "drag_atom": None}
 
@@ -143,6 +155,24 @@ def launch_interactive(
     ]
     for patch in halo_patches:
         ax_mol.add_patch(patch)
+
+    # Red gradient arrow(s): the push the relax step would apply to the closest
+    # pair. Up to two (the tie case, when both atoms move). Hidden until placed.
+    grad_arrows = [
+        FancyArrowPatch(
+            (0.0, 0.0),
+            (0.0, 0.0),
+            arrowstyle="-|>",
+            mutation_scale=14,
+            color="red",
+            linewidth=2.0,
+            zorder=7,
+            visible=False,
+        )
+        for _ in range(2)
+    ]
+    for arrow in grad_arrows:
+        ax_mol.add_patch(arrow)
 
     score_text = ax_mol.text(
         0.02,
@@ -213,13 +243,19 @@ def launch_interactive(
             if linear[k] and not is_hetero[k]:
                 patch.set_facecolor(_LINEAR_FACE)
                 patch.set_edgecolor(_LINEAR_EDGE)
+        # Red arrow(s) along the score gradient on the closest pair.
+        movers = closest_pair_push(proj, heavy_coord_count, halo_mask, halo_radius)
+        for arrow in grad_arrows:
+            arrow.set_visible(False)
+        for arrow, (k, dirn) in zip(grad_arrows, movers, strict=False):
+            base = proj[k]
+            tip = base + dirn * grad_arrow_len
+            arrow.set_positions((base[0], base[1]), (tip[0], tip[1]))
+            arrow.set_visible(True)
         score_text.set_text(f"score: {score:.3f}")
         fig.canvas.draw_idle()
 
-    def update_right() -> None:
-        ax_draw.set_title("rendering...")
-        fig.canvas.draw_idle()
-        fig.canvas.flush_events()
+    def _current_view() -> ViewResult:
         # render_view's depth cue treats the smallest r3 as nearest (thickest
         # bonds), but the left pane projects with +r3 toward the viewer. Negate
         # r3 only for the drawing so the two panes agree: x and y are unchanged
@@ -228,10 +264,15 @@ def launch_interactive(
         # tolerates (it only projects).
         draw_axes = state["axes"].copy()
         draw_axes[2] = -draw_axes[2]
-        view = ViewResult(
+        return ViewResult(
             axes=draw_axes, min_distance=0.0, tilt_deg=0.0, inplane_angle_deg=0.0
         )
-        _svg, png = render_view(mol_3d, view, **render_kwargs)
+
+    def update_right() -> None:
+        ax_draw.set_title("rendering...")
+        fig.canvas.draw_idle()
+        fig.canvas.flush_events()
+        _svg, png = render_view(mol_3d, _current_view(), **render_kwargs)
         img = np.asarray(Image.open(BytesIO(png)))
         draw_artist.set_data(img)
         draw_artist.set_extent((0, img.shape[1], img.shape[0], 0))
@@ -304,15 +345,36 @@ def launch_interactive(
         update_left()
         update_right()
 
+    def on_reset_view(_event):
+        # Restore the view angle to the algorithm's best frame (geometry kept).
+        state["axes"] = frame0.copy()
+        update_left()
+        update_right()
+
+    def on_save(_event):
+        # Render the current view at the normal (save) dpi and write it out.
+        save_kwargs = {**render_kwargs, "dpi": save_dpi}
+        _svg, png = render_view(mol_3d, _current_view(), **save_kwargs)
+        out_path = "interactive_mugshot.png"
+        with open(out_path, "wb") as f:
+            f.write(png)
+        print(f"saved {out_path}")
+
     fig.canvas.mpl_connect("button_press_event", on_press)
     fig.canvas.mpl_connect("motion_notify_event", on_motion)
     fig.canvas.mpl_connect("button_release_event", on_release)
 
     fig.tight_layout(rect=(0, 0.07, 1, 1))
-    ax_reset = fig.add_axes((0.02, 0.015, 0.2, 0.045))
-    reset_button = Button(ax_reset, "Reset to conformer")
-    reset_button.on_clicked(on_reset)
-    state["reset_button"] = reset_button  # keep a ref so it stays responsive
+    # Keep references on `state` so the buttons stay responsive.
+    ax_reset = fig.add_axes((0.02, 0.015, 0.22, 0.045))
+    state["reset_button"] = Button(ax_reset, "Reset to conformer")
+    state["reset_button"].on_clicked(on_reset)
+    ax_reset_view = fig.add_axes((0.26, 0.015, 0.22, 0.045))
+    state["reset_view_button"] = Button(ax_reset_view, "Reset view angle")
+    state["reset_view_button"].on_clicked(on_reset_view)
+    ax_save = fig.add_axes((0.50, 0.015, 0.22, 0.045))
+    state["save_button"] = Button(ax_save, "Save Mugshot")
+    state["save_button"].on_clicked(on_save)
 
     update_left()
     update_right()

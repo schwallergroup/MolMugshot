@@ -33,8 +33,19 @@ _HALO_RADIUS_FRAC = 0.48
 # scaled by this factor (so the halo grows with the same 1/depth resize that
 # fattens the bond), plus a small constant rim (a fraction of the SVG bond
 # length) that keeps thin far bonds visibly highlighted.
-_HALO_BOND_SCALE = 2.5
+_HALO_BOND_SCALE = 2.6
 _HALO_BOND_CONST_FRAC = 0.1
+
+# A double/triple-bond line longer than this multiple of the bond's *shortest*
+# drawn line is degenerate: near an end-on view RDKit trims the offset inner line
+# to its neighbor bonds, and that intersection runs off to infinity so the line
+# is drawn ~10x too long. Measured: real explosions run 12-17x while legitimately
+# trimmed inner lines stay under 3x, so 5x sits in the clear gap between them.
+_EXPLODED_INNER_LINE_MULT = 5.0
+# Pi-line offset from the main bond line, as a multiple of the bond's own
+# (depth-cued) stroke width -- so it scales with the drawn bond, not the molecule
+# size (an end-on bond is short in 2D; a length-proportional offset would vanish).
+_PI_LINE_GAP_MULT = 3.0
 
 _coord_re = re.compile(r"(-?\d+\.?\d*),(-?\d+\.?\d*)")
 
@@ -82,6 +93,84 @@ def _apply_methyl_labels(mol: Chem.Mol) -> None:
             and atom.GetTotalNumHs(includeNeighbors=True) == 3
         ):
             atom.SetProp("atomLabel", "Me")
+
+
+_bond_poly_re = re.compile(
+    r"<polygon class='bond-\d+ atom-(\d+) atom-(\d+)' "
+    r"points='([^']+)' fill='#000000' stroke='none' />"
+)
+
+
+def _repair_exploded_multibonds(
+    svg: str,
+    atom_svg_xy: np.ndarray,
+    heavy_depth: np.ndarray,
+    base_bond_w: float,
+) -> str:
+    """Repair RDKit's degenerate double/triple inner lines near end-on views.
+
+    RDKit trims a multibond's offset inner line(s) to the neighbor bonds; when
+    the bond is foreshortened (viewed near end-on) that trim intersection runs
+    off to infinity and the inner line is drawn ~10x too long. The main
+    (atom-to-atom) line is always fine, so within each bond we compare line
+    lengths: any line longer than ``_EXPLODED_INNER_LINE_MULT`` of the bond's
+    *shortest* line is degenerate. We delete it and redraw it as a clean parallel
+    offset of the shortest sane line -- offset by a multiple of the stroke width
+    so the pi line stays visible on a short bond. Handles one or both inner lines
+    (double vs triple) by counting the exploded ones. Only touches degenerate
+    lines; normal double bonds are left as RDKit drew them.
+    """
+    groups: dict[tuple[int, int], list[re.Match]] = {}
+    for m in _bond_poly_re.finditer(svg):
+        groups.setdefault((int(m.group(1)), int(m.group(2))), []).append(m)
+
+    def line_length(pts: list[tuple[float, float]]) -> float:
+        # A bond polygon is a thin quad; its length is the largest gap between
+        # any two vertices (robust to point ordering and to the tiny width).
+        return max(
+            ((p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2) ** 0.5 for p in pts for q in pts
+        )
+
+    deletions: list[str] = []
+    additions: list[str] = []
+    for (a, b), matches in groups.items():
+        if len(matches) < 2:  # single line -- nothing to repair
+            continue
+        parsed = []
+        for m in matches:
+            pts = [(float(x), float(y)) for x, y in _coord_re.findall(m.group(3))]
+            parsed.append((line_length(pts), m, pts))
+        shortest = min(t[0] for t in parsed)
+        if shortest <= 1e-6:
+            continue
+        exploded = [t for t in parsed if t[0] > _EXPLODED_INNER_LINE_MULT * shortest]
+        good = [t for t in parsed if t[0] <= _EXPLODED_INNER_LINE_MULT * shortest]
+        if not exploded or not good:
+            continue
+        # Redraw from the longest sane line (closest to the true bond length).
+        main_pts = max(good, key=lambda t: t[0])[2]
+        pa, pb = atom_svg_xy[a], atom_svg_xy[b]
+        span = float(((pb[0] - pa[0]) ** 2 + (pb[1] - pa[1]) ** 2) ** 0.5)
+        ux, uy = pb[0] - pa[0], pb[1] - pa[1]
+        # Unit perpendicular to the bond (straight up if the projection is a point).
+        nx, ny = (-uy / span, ux / span) if span > 1e-6 else (0.0, -1.0)
+        mid_depth = 0.5 * (heavy_depth[a] + heavy_depth[b])
+        gap = _PI_LINE_GAP_MULT * base_bond_w / mid_depth
+        offsets = [gap] if len(exploded) == 1 else [gap, -gap]
+        for off in offsets:
+            shifted = " ".join(
+                f"{px + nx * off:.2f},{py + ny * off:.2f}" for px, py in main_pts
+            )
+            additions.append(
+                f"<polygon points='{shifted}' fill='#000000' stroke='none' />"
+            )
+        deletions.extend(t[1].group(0) for t in exploded)
+
+    for dead in deletions:
+        svg = svg.replace(dead, "", 1)
+    if additions:
+        svg = svg.replace("</svg>", "".join(additions) + "</svg>", 1)
+    return svg
 
 
 def _collect_atom_map_halos(
@@ -347,6 +436,12 @@ def render_view(
         )
         svg = svg.replace("</rect>", "</rect>" + halo_group, 1)
 
+    # Repair RDKit's degenerate double/triple inner lines near end-on views
+    # (delete the exploded line, redraw a clean parallel pi line). frame_only has
+    # no multibonds, so this is a no-op there.
+    if not frame_only:
+        svg = _repair_exploded_multibonds(svg, atom_svg_xy, heavy_depth, base_bond_w)
+
     if frame_only:
         vb = _viewbox_re.search(svg)
         if vb is not None:
@@ -367,6 +462,17 @@ def render_view(
         scale=dpi / 96.0,
     )
     return svg, png_buf.getvalue()
+
+
+def render_image(mol_3d: Chem.Mol, view, **kwargs) -> Image.Image:
+    """Like :func:`render_view` but return the rendering as a PIL ``Image``.
+
+    Convenience wrapper for callers (e.g. notebooks) that want an image object
+    to ``.save()`` or display directly, rather than ``(svg, png_bytes)``. All
+    keyword arguments are forwarded to :func:`render_view`.
+    """
+    _svg, png = render_view(mol_3d, view, **kwargs)
+    return Image.open(BytesIO(png))
 
 
 def mirrored_view(view):

@@ -20,12 +20,92 @@ from molmugshot.principal_view import (
     embed_3d,
     heavy_atom_coords,
     heavy_atom_is_hetero,
+    heavy_atom_is_terminal,
     linear_carbon_mask,
     min_pairwise_distance,
     principal_axes,
     project,
+    refine_dihedrals_for_view,
+    relax_layout_for_view,
     view_axes,
 )
+
+_State = tuple[np.ndarray, np.ndarray, np.ndarray, float]
+
+
+def _post_search_states(
+    mol_3d: Chem.Mol,
+    best_frame: np.ndarray,
+    best_score: float,
+    is_hetero: np.ndarray,
+    *,
+    halo_radius: float,
+    refine_min_distance_threshold: float,
+    relax_min_distance_threshold: float,
+    relax_step_size: float,
+    max_relax_steps: int,
+    max_dihedral_refinements: int,
+    seed: int,
+    include_mask: np.ndarray | None = None,
+) -> tuple[list[_State], list[_State]]:
+    """Run dihedral refinement then layout relaxation on a copy of ``mol_3d``
+    under ``best_frame``, recording a geometry snapshot per step.
+
+    Returns ``(rot_states, relax_states)``; each is a list of
+    ``(proj, linear_mask, halo_mask, score)`` snapshots projected onto
+    ``best_frame``, and is empty if that phase changed nothing (so the caller
+    can append it only if it ran).
+    """
+
+    def state(geo: np.ndarray) -> _State:
+        p = project(geo, best_frame)[:, :2]
+        lc = linear_carbon_mask(mol_3d, p)
+        hm = is_hetero | lc
+        s = min_pairwise_distance(p, halo_mask=hm, halo_radius=halo_radius)
+        return p, lc, hm, s
+
+    mol_work = Chem.Mol(mol_3d)
+    rot_states: list[_State] = []
+    if best_score < refine_min_distance_threshold:
+        rec = [heavy_atom_coords(mol_work)]
+        refine_dihedrals_for_view(
+            mol_work,
+            best_frame,
+            halo_radius=halo_radius,
+            is_hetero=is_hetero,
+            n_iterations=max_dihedral_refinements,
+            seed=seed,
+            verbose=False,
+            record=rec,
+            include_mask=include_mask,
+        )
+        if len(rec) > 1:
+            rot_states = [state(g) for g in rec]
+
+    # Gate relaxation on the full all-atom score (state() ignores include_mask),
+    # so terminal overlaps still trigger it even when the frame was aligned on
+    # the core only.
+    post_full = (
+        rot_states[-1][3] if rot_states else state(heavy_atom_coords(mol_work))[3]
+    )
+    relax_states: list[_State] = []
+    if relax_min_distance_threshold > 0 and post_full < relax_min_distance_threshold:
+        rec = [heavy_atom_coords(mol_work)]
+        relax_layout_for_view(
+            mol_work,
+            best_frame,
+            target_min_distance=relax_min_distance_threshold,
+            step_size=relax_step_size,
+            max_steps=max_relax_steps,
+            halo_radius=halo_radius,
+            is_hetero=is_hetero,
+            verbose=False,
+            record=rec,
+        )
+        if len(rec) > 1:
+            relax_states = [state(g) for g in rec]
+
+    return rot_states, relax_states
 
 
 def animate_spiral(
@@ -42,6 +122,14 @@ def animate_spiral(
     halo_radius: float = 0.25,
     seed: int = 22,
     force_field: str = "MMFF94s",
+    refine_duration_s: float = 3.0,
+    relax_duration_s: float = 3.0,
+    refine_min_distance_threshold: float = 0.2,
+    relax_min_distance_threshold: float = 0.4,
+    relax_step_size: float = 0.01,
+    max_relax_steps: int = 300,
+    max_dihedral_refinements: int = 50,
+    ignore_terminal: bool = False,
     figsize: tuple[float, float] = (5.0, 7.0),
     dpi: int = 400,
 ) -> str:
@@ -49,7 +137,14 @@ def animate_spiral(
 
     The writer is chosen from the extension: ``.mp4`` uses FFMpegWriter
     (recommended, exact fps), ``.gif`` uses PillowWriter (GIF format caps
-    effective fps near 50). Number of frames is ``int(fps * duration_s)``.
+    effective fps near 50).
+
+    After the spiral search and the hold on the best frame, two further phases
+    are appended *if they change anything*: a bond-rotation phase (dihedral
+    refinement under the best frame, shown when the best score is below
+    ``refine_min_distance_threshold``) and a layout-relaxation phase (gradient
+    nudge, shown when still below ``relax_min_distance_threshold``). The bottom
+    panel shows one continuous score-vs-progress curve spanning all phases.
     """
     # Spiral phase lasts exactly ``duration_s``. Each playback frame is mapped
     # to a sample index by proportional indexing, so samples are skipped when
@@ -57,11 +152,11 @@ def animate_spiral(
     # animation) and repeated when there are fewer.
     n_spiral_frames = max(1, round(fps * duration_s))
     n_hold = round(fps * hold_best_s)
-    n_frames = n_spiral_frames + n_hold
 
     mol_3d = embed_3d(Chem.MolFromSmiles(smiles), seed=seed, force_field=force_field)
     heavy = heavy_atom_coords(mol_3d)
     is_hetero = heavy_atom_is_hetero(mol_3d)
+    include_mask = ~heavy_atom_is_terminal(mol_3d) if ignore_terminal else None
     axes, _ = principal_axes(heavy)
 
     # Heavy-atom index map (original idx -> position in `heavy`).
@@ -201,13 +296,42 @@ def animate_spiral(
     halo_masks = [is_hetero | lc for lc in linear_masks]
     min_distances = np.array(
         [
-            min_pairwise_distance(p, halo_mask=m, halo_radius=halo_radius)
+            min_pairwise_distance(
+                p, halo_mask=m, halo_radius=halo_radius, include_mask=include_mask
+            )
             for p, m in zip(projections, halo_masks, strict=True)
         ]
     )
 
-    # Fixed axis limits for the molecule panel: take the union extent.
-    all_xy = np.concatenate(projections, axis=0)
+    best_idx = int(np.argmax(min_distances))
+    best_frame = frames[best_idx]
+    best_score = float(min_distances[best_idx])
+
+    # Appended phases: dihedral refinement then layout relaxation, each kept
+    # only if it actually moved atoms. See _post_search_states.
+    rot_states, relax_states = _post_search_states(
+        mol_3d,
+        best_frame,
+        best_score,
+        is_hetero,
+        halo_radius=halo_radius,
+        refine_min_distance_threshold=refine_min_distance_threshold,
+        relax_min_distance_threshold=relax_min_distance_threshold,
+        relax_step_size=relax_step_size,
+        max_relax_steps=max_relax_steps,
+        max_dihedral_refinements=max_dihedral_refinements,
+        seed=seed,
+        include_mask=include_mask,
+    )
+    rot_scores = np.array([st[3] for st in rot_states])
+    relax_scores = np.array([st[3] for st in relax_states])
+    n_rot, n_relax = len(rot_states), len(relax_states)
+
+    # Fixed axis limits for the molecule panel: union extent over every state.
+    all_xy = np.concatenate(
+        [*projections, *(st[0] for st in rot_states), *(st[0] for st in relax_states)],
+        axis=0,
+    )
     pad = 0.15 * (all_xy.max(axis=0) - all_xy.min(axis=0)).max()
     xlim = (all_xy[:, 0].min() - pad, all_xy[:, 0].max() + pad)
     ylim = (all_xy[:, 1].min() - pad, all_xy[:, 1].max() + pad)
@@ -224,7 +348,6 @@ def animate_spiral(
     ax_mol.set_title("2D projection")
 
     # Translucent green ghost of the optimal projection, always visible.
-    best_idx = int(np.argmax(min_distances))
     best_proj = projections[best_idx]
     ghost_color = (0.0, 1.0, 0.0, 0x44 / 0xFF)
     for a, b in heavy_bonds:
@@ -318,30 +441,61 @@ def animate_spiral(
         labelspacing=0.3,
     )
 
-    ax_plot.set_xlim(0, n_spiral_samples - 1)
-    ax_plot.set_ylim(min_distances.min() * 0.95, min_distances.max() * 1.05)
-    ax_plot.set_xlabel("angle sample")
+    # Unified score-over-time curve: spiral samples, then rotation steps, then
+    # relaxation steps, laid out on one contiguous integer progress axis.
+    S = n_spiral_samples
+    n_states = S + n_rot + n_relax
+    all_scores = np.concatenate([min_distances, rot_scores, relax_scores])
+    ax_plot.set_xlim(0, max(n_states - 1, 1))
+    ax_plot.set_ylim(all_scores.min() * 0.95, all_scores.max() * 1.05)
+    ax_plot.set_xlabel("progress: search -> refine -> relax")
     ax_plot.set_ylabel("min 2D heavy-atom distance")
     (line_plot,) = ax_plot.plot([], [], color="#d62728", lw=1.5)
     (marker,) = ax_plot.plot([], [], "o", color="#d62728", ms=5)
-    ax_plot.axvline(best_idx, color="gray", ls="--", lw=0.8, alpha=0.6)
-    ax_plot.axhline(min_distances[best_idx], color="gray", ls="--", lw=0.8, alpha=0.6)
+    ax_plot.axvline(best_idx, color="gray", ls=":", lw=0.8, alpha=0.5)
+    if n_rot:
+        ax_plot.axvline(S - 0.5, color="gray", ls="--", lw=0.8, alpha=0.6)
+    if n_relax:
+        ax_plot.axvline(S + n_rot - 0.5, color="gray", ls="--", lw=0.8, alpha=0.6)
+        ax_plot.axhline(
+            relax_min_distance_threshold, color="green", ls="--", lw=0.8, alpha=0.5
+        )
     ax_plot.axhline(0, color="gray", lw=0.25)
 
     fig.tight_layout()
 
+    # Playback phase boundaries (frame indices). Each appended phase gets at
+    # least one frame so its top-panel states are actually shown.
+    nB = max(1, round(fps * refine_duration_s)) if n_rot else 0
+    nC = max(1, round(fps * relax_duration_s)) if n_relax else 0
+    n_frames = n_spiral_frames + n_hold + nB + nC
+    a_end = n_spiral_frames
+    hold_end = a_end + n_hold
+    b_end = hold_end + nB
+
     def update(i: int):
-        # Map playback frame to spiral sample; freeze on best during the hold.
-        if i >= n_spiral_frames:
-            j = best_idx
-        else:
-            j = min(
-                int(i * n_spiral_samples / n_spiral_frames),
-                n_spiral_samples - 1,
-            )
-        proj = projections[j]
-        mask = halo_masks[j]
-        linear_now = linear_masks[j]
+        # Resolve the current state (top-panel geometry + masks) and the score
+        # curve to draw (x = arange(len(ys))), per phase.
+        if i < a_end:  # spiral sweep
+            j = min(int(i * S / n_spiral_frames), S - 1)
+            proj, linear_now, mask = projections[j], linear_masks[j], halo_masks[j]
+            ys = min_distances[: j + 1]
+            ax_mol.set_title("searching angles")
+        elif i < hold_end:  # hold on best frame
+            proj = projections[best_idx]
+            linear_now, mask = linear_masks[best_idx], halo_masks[best_idx]
+            ys = min_distances
+            ax_mol.set_title("best angle")
+        elif i < b_end:  # bond-rotation refinement
+            r = min(int((i - hold_end) * n_rot / nB), n_rot - 1)
+            proj, linear_now, mask, _ = rot_states[r]
+            ys = np.concatenate([min_distances, rot_scores[: r + 1]])
+            ax_mol.set_title("refining bond rotations")
+        else:  # layout relaxation
+            ln = min(int((i - b_end) * n_relax / nC), n_relax - 1)
+            proj, linear_now, mask, _ = relax_states[ln]
+            ys = np.concatenate([min_distances, rot_scores, relax_scores[: ln + 1]])
+            ax_mol.set_title("relaxing layout")
         atom_scatter.set_offsets(proj)
         for line, (a, b) in zip(bond_lines, heavy_bonds, strict=True):
             line.set_data([proj[a, 0], proj[b, 0]], [proj[a, 1], proj[b, 1]])
@@ -351,8 +505,8 @@ def animate_spiral(
             if linear_now[k] and not is_hetero[k]:
                 patch.set_facecolor(linear_face)
                 patch.set_edgecolor(linear_edge)
-        line_plot.set_data(np.arange(j + 1), min_distances[: j + 1])
-        marker.set_data([j], [min_distances[j]])
+        line_plot.set_data(np.arange(len(ys)), ys)
+        marker.set_data([len(ys) - 1], [ys[-1]])
         return (
             *bond_lines,
             atom_scatter,

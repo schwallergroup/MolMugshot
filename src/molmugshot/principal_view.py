@@ -19,7 +19,7 @@ from typing import Iterable
 
 import numpy as np
 from rdkit import Chem
-from rdkit.Chem import AllChem, rdMolTransforms
+from rdkit.Chem import AllChem, rdMolDescriptors, rdMolTransforms
 
 # --- 3D embedding ------------------------------------------------------------
 
@@ -212,6 +212,22 @@ def heavy_atom_is_hetero(mol: Chem.Mol) -> np.ndarray:
     )
 
 
+def heavy_atom_is_terminal(mol: Chem.Mol) -> np.ndarray:
+    """Boolean per heavy atom (same order as ``heavy_atom_coords``), True for
+    terminal heavy atoms: those with fewer than two heavy neighbors (terminal
+    methyls, carbonyl/hydroxyl oxygens, halides, ...). Excluding these from the
+    score lets the view search align the molecular core, leaving the terminal
+    atoms to the gradient relaxation step.
+    """
+    return np.array(
+        [
+            sum(1 for n in a.GetNeighbors() if n.GetAtomicNum() != 1) < 2
+            for a in mol.GetAtoms()
+            if a.GetAtomicNum() != 1
+        ]
+    )
+
+
 def principal_axes(coords: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Principal inertia axes with unit masses.
 
@@ -254,6 +270,7 @@ def min_pairwise_distance(
     coords_2d: np.ndarray,
     halo_mask: np.ndarray | None = None,
     halo_radius: float = 0.0,
+    include_mask: np.ndarray | None = None,
 ) -> float:
     """Smallest pairwise distance among rows of an (N, 2) array, optionally
     shrunk by per-atom halos.
@@ -263,6 +280,11 @@ def min_pairwise_distance(
     that get a drawn label (heteros, or carbons that would be drawn linear)
     occupy visual space; setting their mask entries to True forces the view
     search to keep them away from neighbors.
+
+    If ``include_mask`` is given, only pairs whose *both* atoms are included
+    are counted (pairs touching an excluded atom are ignored). Used to score on
+    the molecular core alone by excluding terminal atoms. Ignored when fewer
+    than two atoms remain.
     """
     n = coords_2d.shape[0]
     diffs = coords_2d[:, None, :] - coords_2d[None, :, :]
@@ -270,6 +292,10 @@ def min_pairwise_distance(
     if halo_mask is not None and halo_radius > 0:
         h = halo_mask.astype(float)
         d = d - halo_radius * (h[:, None] + h[None, :])
+    if include_mask is not None and int(include_mask.sum()) >= 2:
+        excluded = ~include_mask
+        d[excluded, :] = np.inf
+        d[:, excluded] = np.inf
     iu = np.triu_indices(n, k=1)
     return float(d[iu].min())
 
@@ -428,6 +454,7 @@ def top_n_views(
     mol: Chem.Mol | None = None,
     method: str = "fibonacci",
     min_separation_deg: float = 0.0,
+    include_mask: np.ndarray | None = None,
 ) -> list[ViewResult]:
     """Return the top ``n`` views by minimum 2D heavy-atom distance, sorted
     best first. Each kept view has its in-plane rotation applied.
@@ -457,7 +484,9 @@ def top_n_views(
                 mask |= is_hetero
             if mol is not None:
                 mask |= linear_carbon_mask(mol, proj)
-        d = min_pairwise_distance(proj, halo_mask=mask, halo_radius=halo_radius)
+        d = min_pairwise_distance(
+            proj, halo_mask=mask, halo_radius=halo_radius, include_mask=include_mask
+        )
         tilt = float(np.rad2deg(np.arccos(np.clip(np.dot(frame[2], e3), -1.0, 1.0))))
         candidates.append((d, tilt, frame))
 
@@ -535,6 +564,7 @@ def _score_under_fixed_axes(
     axes: np.ndarray,
     halo_radius: float,
     is_hetero: np.ndarray | None,
+    include_mask: np.ndarray | None = None,
 ) -> float:
     """``min_pairwise_distance`` of heavy atoms projected onto a fixed lab frame."""
     heavy = heavy_atom_coords(mol)
@@ -545,7 +575,9 @@ def _score_under_fixed_axes(
         if is_hetero is not None:
             mask |= is_hetero
         mask |= linear_carbon_mask(mol, proj)
-    return min_pairwise_distance(proj, halo_mask=mask, halo_radius=halo_radius)
+    return min_pairwise_distance(
+        proj, halo_mask=mask, halo_radius=halo_radius, include_mask=include_mask
+    )
 
 
 def refine_dihedrals_for_view(
@@ -560,20 +592,33 @@ def refine_dihedrals_for_view(
     impact_epsilon: float = 1e-4,
     seed: int = 22,
     verbose: bool = True,
+    record: list[np.ndarray] | None = None,
+    include_mask: np.ndarray | None = None,
 ) -> float:
     """Mutate ``mol``'s conformer in place to improve the min-2D-distance score
     under a fixed ``axes`` lab frame, by rotating non-terminal, non-ring single
     bonds. Returns the final score.
+
+    ``include_mask`` is forwarded to the scorer to restrict which atoms count
+    (e.g. core-only, excluding terminal atoms).
 
     Each of the ``n_iterations`` rounds: probes every rotatable bond by
     +/- ``probe_delta_deg``, tags those whose score change exceeds
     ``impact_epsilon``, picks one tagged bond uniformly at random, then scans
     its dihedral over 360 degrees in ``n_scan_steps`` steps and sets it to the
     angle that maximizes the score. Stops early only if no bond is impactful.
+
+    If ``record`` is given, a heavy-atom coordinate snapshot
+    (``heavy_atom_coords``) is appended after each accepted rotation, for
+    animating the refinement.
     """
+
+    def _score() -> float:
+        return _score_under_fixed_axes(mol, axes, halo_radius, is_hetero, include_mask)
+
     dihedrals = find_rotatable_dihedrals(mol)
     if not dihedrals:
-        return _score_under_fixed_axes(mol, axes, halo_radius, is_hetero)
+        return _score()
 
     # By default align the probe step to the scan resolution: a bond is then
     # "impactful" iff the next-best scan step would improve the score.
@@ -582,7 +627,7 @@ def refine_dihedrals_for_view(
 
     rng = np.random.default_rng(seed)
     conf = mol.GetConformer()
-    score = _score_under_fixed_axes(mol, axes, halo_radius, is_hetero)
+    score = _score()
     if verbose:
         print(
             f"  starting rotatable bonds scan: {len(dihedrals)} candidate "
@@ -602,9 +647,9 @@ def refine_dihedrals_for_view(
             n_probed += 1
             a0 = rdMolTransforms.GetDihedralDeg(conf, *dih)
             rdMolTransforms.SetDihedralDeg(conf, *dih, a0 + probe_delta_deg)
-            s_plus = _score_under_fixed_axes(mol, axes, halo_radius, is_hetero)
+            s_plus = _score()
             rdMolTransforms.SetDihedralDeg(conf, *dih, a0 - probe_delta_deg)
-            s_minus = _score_under_fixed_axes(mol, axes, halo_radius, is_hetero)
+            s_minus = _score()
             rdMolTransforms.SetDihedralDeg(conf, *dih, a0)
             if (s_plus - score) > impact_epsilon or (s_minus - score) > impact_epsilon:
                 picked = dih
@@ -620,7 +665,7 @@ def refine_dihedrals_for_view(
         for step in range(n_scan_steps):
             a = a0 + 360.0 * step / n_scan_steps
             rdMolTransforms.SetDihedralDeg(conf, *picked, a)
-            s = _score_under_fixed_axes(mol, axes, halo_radius, is_hetero)
+            s = _score()
             if s > best_s:
                 best_s, best_a = s, a
         rdMolTransforms.SetDihedralDeg(conf, *picked, best_a)
@@ -632,6 +677,120 @@ def refine_dihedrals_for_view(
                 f"(probed {n_probed}/{len(dihedrals)})"
             )
         score = best_s
+        if record is not None:
+            record.append(heavy_atom_coords(mol))
+    return score
+
+
+def closest_pair_push(
+    coords_2d: np.ndarray,
+    coord_count: list[int],
+    halo_mask: np.ndarray | None = None,
+    halo_radius: float = 0.0,
+) -> list[tuple[int, np.ndarray]]:
+    """Gradient-ascent push(es) on the score's closest pair.
+
+    Finds the closest (halo-adjusted) pair among the (N, 2) points — the only
+    non-zero entries of the min-distance gradient — and returns
+    ``(index, move_vector)`` for *both* atoms, in opposite directions that
+    increase their separation. Each move is weighted by
+    ``(total - num_neighbors) / total`` (``total`` = the pair's combined
+    heavy-neighbor count), so the less-connected atom moves more while both
+    still move, which keeps the relaxation from stalling. The returned vector is
+    the unit direction scaled by that weight; the caller multiplies by the step
+    size. ``coord_count[k]`` is atom k's heavy-neighbor count.
+    """
+    diffs = coords_2d[:, None, :] - coords_2d[None, :, :]
+    d = np.sqrt(np.einsum("ijk,ijk->ij", diffs, diffs))
+    if halo_mask is not None and halo_radius > 0:
+        h = halo_mask.astype(float)
+        d = d - halo_radius * (h[:, None] + h[None, :])
+    np.fill_diagonal(d, np.inf)
+    i, j = (int(x) for x in np.unravel_index(np.argmin(d), d.shape))
+    delta = coords_2d[i] - coords_2d[j]
+    dist = float(np.hypot(delta[0], delta[1]))
+    direction = delta / dist if dist > 1e-9 else np.array([1.0, 0.0])
+
+    n_i, n_j = coord_count[i], coord_count[j]
+    total = n_i + n_j
+    # Fewer neighbors -> larger weight -> larger move. total == 0 means two
+    # disconnected atoms; move both fully.
+    w_i = 1.0 if total == 0 else (total - n_i) / total
+    w_j = 1.0 if total == 0 else (total - n_j) / total
+    moves: list[tuple[int, np.ndarray]] = []
+    if w_i > 0:
+        moves.append((i, direction * w_i))
+    if w_j > 0:
+        moves.append((j, -direction * w_j))
+    return moves
+
+
+def relax_layout_for_view(
+    mol: Chem.Mol,
+    axes: np.ndarray,
+    *,
+    target_min_distance: float = 0.4,
+    step_size: float = 0.01,
+    max_steps: int = 300,
+    halo_radius: float = 0.0,
+    is_hetero: np.ndarray | None = None,
+    verbose: bool = True,
+    record: list[np.ndarray] | None = None,
+) -> float:
+    """Nudge heavy atoms apart in the view plane to lift the min 2D distance.
+
+    Gradient ascent on the score (the minimum pairwise heavy-atom distance):
+    each step locates the closest pair and pushes them apart along the line
+    joining them by ``step_size``, repeating until the score reaches
+    ``target_min_distance`` or ``max_steps`` is hit. Only the closest pair has a
+    non-zero gradient; when the two atoms differ in heavy-atom coordination only
+    the less-connected one is moved (terminal atoms shift more freely than
+    branch points), and on a tie both move.
+
+    Displacements happen in the (r1, r2) plane of ``axes`` and are written back
+    into ``mol``'s conformer in the lab frame with r3 (depth) untouched, so the
+    re-projected drawing shows the decluttered layout while the depth cue is
+    preserved. Mutates ``mol`` in place and returns the final score.
+
+    If ``record`` is given, a heavy-atom coordinate snapshot is appended after
+    each step, for animating the relaxation.
+    """
+    conf = mol.GetConformer()
+    heavy_idx = [a.GetIdx() for a in mol.GetAtoms() if a.GetAtomicNum() != 1]
+    coord_count = [
+        sum(1 for n in mol.GetAtomWithIdx(gi).GetNeighbors() if n.GetAtomicNum() != 1)
+        for gi in heavy_idx
+    ]
+    r1, r2 = axes[0], axes[1]
+
+    def _proj_mask() -> tuple[np.ndarray, np.ndarray | None]:
+        proj = project(heavy_atom_coords(mol), axes)[:, :2]
+        mask: np.ndarray | None = None
+        if halo_radius > 0:
+            mask = np.zeros(proj.shape[0], dtype=bool)
+            if is_hetero is not None:
+                mask |= is_hetero
+            mask |= linear_carbon_mask(mol, proj)
+        return proj, mask
+
+    proj, mask = _proj_mask()
+    score = min_pairwise_distance(proj, halo_mask=mask, halo_radius=halo_radius)
+    steps = 0
+    while steps < max_steps and score < target_min_distance:
+        for pos, dirn in closest_pair_push(proj, coord_count, mask, halo_radius):
+            disp = step_size * (dirn[0] * r1 + dirn[1] * r2)
+            p = conf.GetAtomPosition(heavy_idx[pos])
+            conf.SetAtomPosition(
+                heavy_idx[pos], (p.x + disp[0], p.y + disp[1], p.z + disp[2])
+            )
+        proj, mask = _proj_mask()
+        score = min_pairwise_distance(proj, halo_mask=mask, halo_radius=halo_radius)
+        steps += 1
+        if record is not None:
+            record.append(heavy_atom_coords(mol))
+
+    if verbose:
+        print(f"    layout relax: {steps} step(s), min 2D dist -> {score:.3f}")
     return score
 
 
@@ -697,13 +856,17 @@ def view_with_depth(
     # Homothety centered at the origin so heavy-atom r3 span equals depth_span.
     heavy_r3 = proj[heavy_mask, 2]
     r3_span = heavy_r3.max() - heavy_r3.min()
-    if r3_span <= 0:
-        raise ValueError("degenerate r3 span; cannot apply depth scaling")
-    proj *= depth_span / r3_span
-
-    # Shift along r3 so the heavy-atom minimum lands at depth_min.
-    heavy_r3 = proj[heavy_mask, 2]
-    proj[:, 2] += depth_min - heavy_r3.min()
+    if r3_span <= 1e-9:
+        # Flat view (e.g. the 2D fallback, looking straight down the plane):
+        # there is no depth cue, so park every atom on the far plane. Bond
+        # widths then come out uniform at the native ACS stroke (width =
+        # base_width / depth, so the largest depth is the thinnest line).
+        proj[:, 2] = depth_min + depth_span
+    else:
+        proj *= depth_span / r3_span
+        # Shift along r3 so the heavy-atom minimum lands at depth_min.
+        heavy_r3 = proj[heavy_mask, 2]
+        proj[:, 2] += depth_min - heavy_r3.min()
 
     for atom in out.GetAtoms():
         i = atom.GetIdx()
@@ -739,3 +902,218 @@ def flatten_to_view(mol: Chem.Mol, axes: np.ndarray, conf_id: int = -1) -> Chem.
         i = atom.GetIdx()
         conf.SetAtomPosition(i, (float(projected[i, 0]), float(projected[i, 1]), 0.0))
     return out
+
+
+# --- Is a 3D-derived mugshot worth it? --------------------------------------
+
+
+@dataclass
+class MugshotDecision:
+    """Outcome of :func:`assess_2d_depiction`.
+
+    ``useful`` is True when the flat 2D depiction is ambiguous and a
+    3D-derived view should be searched. ``reason`` is one of ``"bridged"``,
+    ``"close_atoms"``, ``"long_bond"`` or ``"flat_ok"``. ``min_distance``,
+    ``max_bond_ratio`` and ``n_bridgehead`` are the diagnostics behind the
+    decision. ``mol_2d`` is a copy of the input carrying the freshly computed
+    2D conformer. ``fallback_view`` is the flat view to forward when ``useful``
+    is False: looking down +z onto the 2D coordinates, rotated in-plane so the
+    long molecular axis is horizontal (maximal inertia about y).
+    """
+
+    useful: bool
+    reason: str
+    min_distance: float
+    max_bond_ratio: float
+    n_bridgehead: int
+    mol_2d: Chem.Mol
+    fallback_view: ViewResult
+
+
+def _heavy_bond_lengths_2d(mol: Chem.Mol, coords_2d: np.ndarray) -> list[float]:
+    """2D lengths of every heavy-heavy bond, in heavy-atom-index order."""
+    idx_map = _heavy_index_map(mol)
+    lengths: list[float] = []
+    for bond in mol.GetBonds():
+        a, b = bond.GetBeginAtom(), bond.GetEndAtom()
+        if a.GetIdx() not in idx_map or b.GetIdx() not in idx_map:
+            continue
+        p = coords_2d[idx_map[a.GetIdx()]]
+        q = coords_2d[idx_map[b.GetIdx()]]
+        lengths.append(float(np.linalg.norm(p - q)))
+    return lengths
+
+
+def assess_2d_depiction(
+    mol: Chem.Mol,
+    *,
+    halo_radius: float = 0.5,
+    close_atom_threshold: float = 0.2,
+    long_bond_ratio: float = 1.5,
+) -> MugshotDecision:
+    """Inspect ``mol``'s plain 2D depiction and report whether a 3D-derived
+    mugshot would add value, with the diagnostics behind the call.
+
+    Computes a fresh RDKit 2D depiction and flags it as needing a mugshot when
+    any of:
+
+    * the molecule is **bridged** -- it has at least one bridgehead atom
+      (rings sharing more than one bond). Bridged ring systems are inherently
+      three-dimensional, so a flat depiction loses the bridge geometry even
+      when no atoms overlap and no bond is stretched; or
+    * the halo-shrunk minimum pairwise heavy-atom distance drops below
+      ``close_atom_threshold`` -- atoms or their drawn labels (heteroatoms and
+      carbons RDKit would render with an explicit "C") collide in the flat
+      drawing; or
+    * some bond is longer than ``long_bond_ratio`` times the mean 2D bond
+      length -- the flat layout had to stretch a bond (e.g. an awkward
+      macrocycle), a hint the depiction is poor.
+
+    When none fire, the flat depiction is unambiguous: ``useful`` is False
+    and ``fallback_view`` looks straight down +z onto the 2D coordinates,
+    rotated in-plane for a landscape orientation.
+
+    The input ``mol`` is not mutated; the 2D conformer lives on the returned
+    ``mol_2d`` copy.
+    """
+    work = Chem.Mol(mol)
+    AllChem.Compute2DCoords(work)
+
+    # Bridged ring systems are inherently 3D; a bridgehead atom is enough to
+    # warrant a mugshot regardless of how clean the flat layout happens to be.
+    n_bridgehead = int(rdMolDescriptors.CalcNumBridgeheadAtoms(work))
+    bridged = n_bridgehead > 0
+
+    heavy = heavy_atom_coords(work)
+    coords_2d = heavy[:, :2]
+
+    # Flat view to forward if no mugshot is needed: identity frame (looking
+    # down +z) with the long axis rotated onto x (max inertia about y).
+    aligned, alpha = align_inplane_max_inertia(heavy, np.eye(3))
+
+    n_heavy = heavy.shape[0]
+    if n_heavy < 2:
+        # A single heavy atom can never collide, stretch a bond, or be bridged.
+        view = ViewResult(
+            axes=aligned,
+            min_distance=float("inf"),
+            tilt_deg=0.0,
+            inplane_angle_deg=alpha,
+        )
+        return MugshotDecision(False, "flat_ok", float("inf"), 0.0, 0, work, view)
+
+    mask = heavy_atom_is_hetero(work) | linear_carbon_mask(work, coords_2d)
+    min_dist = min_pairwise_distance(coords_2d, halo_mask=mask, halo_radius=halo_radius)
+
+    lengths = _heavy_bond_lengths_2d(work, coords_2d)
+    mean_len = float(np.mean(lengths)) if lengths else 0.0
+    max_ratio = (max(lengths) / mean_len) if mean_len > 0 else 0.0
+
+    close = min_dist < close_atom_threshold
+    long_bond = max_ratio > long_bond_ratio
+    if bridged:
+        reason = "bridged"
+    elif close:
+        reason = "close_atoms"
+    elif long_bond:
+        reason = "long_bond"
+    else:
+        reason = "flat_ok"
+
+    view = ViewResult(
+        axes=aligned, min_distance=min_dist, tilt_deg=0.0, inplane_angle_deg=alpha
+    )
+    return MugshotDecision(
+        bridged or close or long_bond,
+        reason,
+        min_dist,
+        max_ratio,
+        n_bridgehead,
+        work,
+        view,
+    )
+
+
+def _coerce_mol(mol_or_smiles: Chem.Mol | str) -> Chem.Mol:
+    """Accept either an RDKit ``Mol`` or a SMILES string, returning a ``Mol``.
+    Raises ``ValueError`` on an unparseable SMILES.
+    """
+    if isinstance(mol_or_smiles, str):
+        mol = Chem.MolFromSmiles(mol_or_smiles)
+        if mol is None:
+            raise ValueError(f"invalid SMILES: {mol_or_smiles!r}")
+        return mol
+    return mol_or_smiles
+
+
+def molmugshot_is_useful(
+    mol: Chem.Mol | str,
+    *,
+    halo_radius: float = 0.5,
+    close_atom_threshold: float = 0.2,
+    long_bond_ratio: float = 1.5,
+) -> bool:
+    """True when a 3D-derived mugshot is worth computing for ``mol`` (a ``Mol``
+    or a SMILES string), False when the plain 2D depiction is already
+    unambiguous.
+
+    Thin boolean wrapper over :func:`assess_2d_depiction`; use that directly
+    when you also want the diagnostics or the flat fallback view.
+    """
+    return assess_2d_depiction(
+        _coerce_mol(mol),
+        halo_radius=halo_radius,
+        close_atom_threshold=close_atom_threshold,
+        long_bond_ratio=long_bond_ratio,
+    ).useful
+
+
+def molmugshot_if_useful(
+    mol: Chem.Mol | str,
+    *,
+    halo_radius: float = 0.5,
+    close_atom_threshold: float = 0.2,
+    long_bond_ratio: float = 1.5,
+    seed: int = 22,
+    force_field: str = "MMFF94s",
+    n_samples: int = 361,
+    method: str = "fibonacci",
+) -> tuple[Chem.Mol, ViewResult]:
+    """Route ``mol`` (a ``Mol`` or a SMILES string) to the cheap 2D path or the
+    full 3D path and return the ``(mol_to_draw, view)`` to hand to
+    :func:`molmugshot.draw_acs_rdkit.render_view` (or
+    :func:`molmugshot.draw_acs_rdkit.render_image` for a PIL image).
+
+    * If :func:`assess_2d_depiction` deems the flat drawing unambiguous, returns
+      the molecule carrying the 2D conformer and the flat fallback view (looking
+      down +z, long axis horizontal) -- no 3D embedding needed.
+    * Otherwise embeds a 3D conformer and searches for the best view (the normal
+      3D mugshot pipeline), returning that 3D molecule and view.
+
+    This is the basic router: the 3D branch runs a single-conformer
+    :func:`best_view` search. The CLI layers a multi-conformer sweep, dihedral
+    refinement and gradient relaxation on top; see ``cli._compute_views``.
+    """
+    mol = _coerce_mol(mol)
+    decision = assess_2d_depiction(
+        mol,
+        halo_radius=halo_radius,
+        close_atom_threshold=close_atom_threshold,
+        long_bond_ratio=long_bond_ratio,
+    )
+    if not decision.useful:
+        return decision.mol_2d, decision.fallback_view
+
+    mol_3d = embed_3d(mol, seed=seed, force_field=force_field)
+    heavy = heavy_atom_coords(mol_3d)
+    principal, _moments = principal_axes(heavy)
+    view = best_view(
+        heavy,
+        principal,
+        n_samples=n_samples,
+        is_hetero=heavy_atom_is_hetero(mol_3d),
+        halo_radius=halo_radius,
+        mol=mol_3d,
+        method=method,
+    )
+    return mol_3d, view

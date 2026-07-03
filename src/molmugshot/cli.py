@@ -34,11 +34,14 @@ from rdkit import Chem
 from molmugshot.draw_acs_rdkit import build_grid, mirrored_view, render_view
 from molmugshot.principal_view import (
     ViewResult,
+    _score_under_fixed_axes,
     embed_3d,
     heavy_atom_coords,
     heavy_atom_is_hetero,
+    heavy_atom_is_terminal,
     principal_axes,
     refine_dihedrals_for_view,
+    relax_layout_for_view,
     terminal_methyl_mask,
     top_n_views,
 )
@@ -131,6 +134,38 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     p.add_argument(
+        "--relax-min-distance-threshold",
+        type=float,
+        default=0.5,
+        help=(
+            "After view search and dihedral refinement, nudge atoms apart along "
+            "the score gradient until the min 2D distance reaches this "
+            "(default: 0.5). Set to 0 to disable."
+        ),
+    )
+    p.add_argument(
+        "--relax-step-size",
+        type=float,
+        default=0.01,
+        help="Step size for each layout-relaxation nudge (default: 0.01).",
+    )
+    p.add_argument(
+        "--max-relax-steps",
+        type=int,
+        default=300,
+        help="Max layout-relaxation steps (default: 300).",
+    )
+    p.add_argument(
+        "--ignore-terminal-atoms",
+        action="store_true",
+        help=(
+            "Score the view search and dihedral refinement on the molecular "
+            "core only (atoms with >= 2 heavy neighbors), ignoring terminal "
+            "atoms (methyls, =O, halides, ...). This aligns the frame to the "
+            "core; the relaxation step then spaces the terminal atoms."
+        ),
+    )
+    p.add_argument(
         "--methyl-labels",
         action="store_true",
         help=(
@@ -187,13 +222,19 @@ def _single_conformer_mol(mol_multi: Chem.Mol, conf_id: int) -> Chem.Mol:
 
 
 def _pipeline_for_conformer(
-    mol_conf: Chem.Mol, args: argparse.Namespace, is_hetero: np.ndarray
+    mol_conf: Chem.Mol,
+    args: argparse.Namespace,
+    is_hetero: np.ndarray,
+    include_mask: np.ndarray | None = None,
 ) -> tuple[list[ViewResult], list[Chem.Mol]]:
     """Run view search + per-view dihedral refinement on a single-conformer mol.
 
     Returns the top-N views (with refinement-updated ``min_distance``) and a
     parallel list of mols whose geometry was used to score each view (a fresh
     refined copy when refinement ran, otherwise ``mol_conf`` itself).
+
+    ``include_mask`` (per heavy atom) restricts which atoms count toward the
+    score, e.g. core-only when terminal atoms are ignored for frame alignment.
     """
     heavy = heavy_atom_coords(mol_conf)
     axes, _ = principal_axes(heavy)
@@ -209,6 +250,7 @@ def _pipeline_for_conformer(
         mol=mol_conf,
         method=args.method,
         min_separation_deg=args.min_separation_deg,
+        include_mask=include_mask,
     )
 
     threshold = args.refine_min_distance_threshold
@@ -227,6 +269,7 @@ def _pipeline_for_conformer(
                 is_hetero=is_hetero,
                 n_iterations=args.max_dihedral_refinements,
                 seed=args.seed,
+                include_mask=include_mask,
             )
             views[k] = replace(v, min_distance=new_score)
             mols_per_view.append(mol_view)
@@ -260,13 +303,20 @@ def _compute_views(
     if args.methyl_labels:
         is_hetero = is_hetero | terminal_methyl_mask(mol_3d_multi)
 
+    # When ignoring terminal atoms for frame alignment, score only the core
+    # (atoms with >= 2 heavy neighbors); the relaxation step later aligns the
+    # terminal atoms via the gradient.
+    include_mask = (
+        ~heavy_atom_is_terminal(mol_3d_multi) if args.ignore_terminal_atoms else None
+    )
+
     threshold = args.refine_min_distance_threshold
 
     def _run(ci: int) -> tuple[list[ViewResult], list[Chem.Mol], Chem.Mol]:
         m = _single_conformer_mol(mol_3d_multi, conf_ids[ci])
         _, moments = principal_axes(heavy_atom_coords(m))
         print(f"conformer {ci}: principal moments I1<I2<I3: {moments}")
-        v, mpv = _pipeline_for_conformer(m, args, is_hetero)
+        v, mpv = _pipeline_for_conformer(m, args, is_hetero, include_mask)
         for k, vk in enumerate(v):
             print(
                 f"  view {k}: tilt={vk.tilt_deg:.2f}, "
@@ -290,6 +340,37 @@ def _compute_views(
                 views, mols_per_view = v_ci, mpv_ci
                 print(f"  -> conformer {ci} is the new best ({best_score:.3f})")
         print(f"selected best conformer with view-0 score {best_score:.3f}")
+
+    # Final polish: nudge atoms apart along the score gradient. Runs after the
+    # conformer sweep so it doesn't inflate the scores used to pick the best
+    # conformer. Copies the mol first to avoid mutating a shared conformer.
+    relax_threshold = args.relax_min_distance_threshold
+    if relax_threshold > 0:
+        for k, v in enumerate(views):
+            # Gate on the full all-atom score (not v.min_distance, which may be
+            # core-only when terminal atoms are ignored) so terminal overlaps
+            # still trigger relaxation.
+            full_score = _score_under_fixed_axes(
+                mols_per_view[k], v.axes, _HALO_RADIUS, is_hetero
+            )
+            if full_score >= relax_threshold:
+                continue
+            print(
+                f"  view {k} min 2D dist {full_score:.3f} < "
+                f"{relax_threshold:.3f}; relaxing layout along score gradient..."
+            )
+            mol_view = Chem.Mol(mols_per_view[k])
+            new_score = relax_layout_for_view(
+                mol_view,
+                v.axes,
+                target_min_distance=relax_threshold,
+                step_size=args.relax_step_size,
+                max_steps=args.max_relax_steps,
+                halo_radius=_HALO_RADIUS,
+                is_hetero=is_hetero,
+            )
+            views[k] = replace(v, min_distance=new_score)
+            mols_per_view[k] = mol_view
 
     return views, mols_per_view, is_hetero
 
@@ -404,6 +485,7 @@ def _interactive_drag(args: argparse.Namespace) -> None:
         is_hetero,
         halo_radius=_HALO_RADIUS,
         render_kwargs=render_kwargs,
+        save_dpi=_DPI,
     )
 
 
@@ -425,6 +507,12 @@ def _maybe_animate(args: argparse.Namespace) -> None:
         halo_radius=_HALO_RADIUS,
         seed=args.seed,
         force_field=_FORCE_FIELD,
+        refine_min_distance_threshold=args.refine_min_distance_threshold,
+        relax_min_distance_threshold=args.relax_min_distance_threshold,
+        relax_step_size=args.relax_step_size,
+        max_relax_steps=args.max_relax_steps,
+        max_dihedral_refinements=args.max_dihedral_refinements,
+        ignore_terminal=args.ignore_terminal_atoms,
     )
     print(f"wrote {path}")
 
